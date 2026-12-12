@@ -265,6 +265,46 @@ class PageHelpersTest(unittest.TestCase):
         self.assertEqual([c.attrib['name'] for c in forms.enabled_controls(doc, form)],
                          ['a', 'd', 'e'])
 
+class FlashErrorsTest(unittest.TestCase):
+
+    def test_flash_errors_reads_only_the_flash_container(self):
+        page = """
+          <div id="js-flash-container" class="flash-container">
+            <div class="flash flash-full flash-error">
+              <button class="flash-close js-flash-close" type="button"></button>
+              <div class="js-flash-alert">  This GitHub App\n cannot be transferred. </div>
+            </div>
+            <div class="flash flash-full flash-error" hidden>Hidden flash</div>
+            <div class="flash flash-full flash-notice">Saved.</div>
+            <div class="flash flash-full flash-warn">Careful.</div>
+            <template class="js-flash-template">
+              <div class="flash flash-full flash-error">{{ message }}</div>
+            </template>
+          </div>
+          <main>
+            <div class="Box-row js-error-container flash flash-error">There was a problem...</div>
+            <p class="error">Inline error</p>
+          </main>"""
+        self.assertEqual(forms.flash_errors(page), ['This GitHub App cannot be transferred.'])
+        self.assertEqual(forms.page_errors(page), [
+            'This GitHub App cannot be transferred.', 'There was a problem...'])
+
+    def test_no_container_or_hidden_container(self):
+        self.assertEqual(forms.flash_errors('<div class="flash flash-error">Outside</div>'), [])
+        self.assertEqual(forms.flash_errors(
+            '<div hidden><div id="js-flash-container"><div class="flash flash-error">x</div>'
+            '</div></div>'), [])
+        self.assertEqual(forms.flash_errors(''), [])
+
+    def test_limit_dedup_and_truncation(self):
+        flashes = ''.join(f'<div class="flash flash-error">e{i}</div>' for i in range(10))
+        page = f'<div id="js-flash-container">{flashes}<div class="flash-error">e0</div></div>'
+        self.assertEqual(forms.flash_errors(page, limit=3), ['e0', 'e1', 'e2'])
+        long_text = 'x' * 400
+        self.assertEqual(forms.flash_errors(
+            f'<div id="js-flash-container"><div class="flash-error">{long_text}</div></div>'),
+            ['x' * 300])
+
 
 class ResponseSummaryTest(unittest.TestCase):
 
@@ -602,6 +642,15 @@ class ErrorsTest(unittest.TestCase):
         self.assertNotIn('page', str(err))
         self.assertNotIn('page', repr(err))
         self.assertEqual(forms.FormRejectedError('x').body_excerpt, '')
+
+    def test_verification_error_is_a_form_error(self):
+        err = forms.VerificationError('not applied', summary='HTTP 302', errors=['e'])
+        self.assertIsInstance(err, forms.FormError)
+        self.assertNotIsInstance(err, ValueError)
+        self.assertEqual((str(err), err.summary, err.errors, err.body_excerpt),
+                         ('not applied', 'HTTP 302', ['e'], ''))
+        err = forms.VerificationError('not applied', body_excerpt='<p>page</p>')
+        self.assertNotIn('page', str(err))
 
 
 class RedactedBodyExcerptTest(unittest.TestCase):

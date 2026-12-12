@@ -30,6 +30,8 @@ through `form="..."`, and the submit button. This module provides:
     without Unicode case folding.
 *   `page_errors` and `response_summary`: what went wrong when GitHub rejects a
     submission, without returning the page body.
+*   `flash_errors`: the one-time error messages in GitHub's flash container,
+    which a redirect's target shows.
 *   `redacted_body_excerpt`: a short excerpt of a page with its tokens
     redacted, for diagnosing a page that changed shape.
 *   `describe_forms`: a redacted description of a page's forms, for verifying
@@ -42,7 +44,10 @@ through `form="..."`, and the submit button. This module provides:
 
 Failures are reported as `FormError` subclasses that carry the visible errors
 and a response summary, so callers can tell a rejected submission
-(`FormRejectedError`) from a page that changed shape (`PageShapeError`). A
+(`FormRejectedError`) from a page that changed shape (`PageShapeError`), and
+a submission whose outcome is unknown (`OutcomeUnknownError`) from one that
+GitHub accepted but that, as re-reading the state shows, did not take effect
+(`VerificationError`). A
 `PageShapeError` raised for a response, or an `OutcomeUnknownError` raised
 for a page that neither confirms nor rejects a submission, also carries a
 redacted excerpt of the page, outside the error message.
@@ -125,6 +130,11 @@ class OutcomeUnknownError(FormError):
     The change may or may not have been applied; resending could apply it
     twice. Callers should read the current state before retrying.
     """
+
+
+class VerificationError(FormError):
+    """GitHub accepted a submission, but re-reading the state shows that it
+    did not take effect, and GitHub showed no error explaining why."""
 
 
 def configure_session_adapters(session: requests.Session) -> None:
@@ -580,6 +590,21 @@ def visible_elements(root):
         yield from visible_elements(child)
 
 
+def _classes(element) -> set[str]:
+    return set((element.attrib.get("class") or "").split())
+
+
+def _visible_texts(elements, limit: int) -> list[str]:
+    """The distinct, whitespace-collapsed texts of `elements`, each
+    truncated to 300 characters, at most `limit` of them."""
+    texts: list[str] = []
+    for element in elements:
+        text = " ".join("".join(element.itertext()).split())[:300]
+        if text and text not in texts:
+            texts.append(text)
+    return texts[:limit]
+
+
 def page_errors(html: str, limit: int = 5) -> list[str]:
     """The *visible* error texts GitHub rendered after a rejected form post.
 
@@ -590,21 +615,40 @@ def page_errors(html: str, limit: int = 5) -> list[str]:
     is skipped (see `visible_elements`). Flash banners (`flash-error`) are
     preferred; inline field errors are returned only when there is no flash
     banner. Each text is truncated to 300 characters.
+
+    Some pages show permanent notices with the same markup, so errors on a
+    page do not by themselves mean a submission was rejected (see also
+    `flash_errors`).
     """
-    flash: list[str] = []
-    inline: list[str] = []
+    visible = list(visible_elements(parse_page(html)))
+    flash = [e for e in visible if "flash-error" in _classes(e)]
+    inline = [
+        e for e in visible
+        if "flash-error" not in _classes(e) and _classes(e) & {"error", "FormControl-inlineValidation"}
+    ]
+    return _visible_texts(flash, limit) or _visible_texts(inline, limit)
+
+
+# GitHub's container for one-time ("flash") messages, which the page a
+# redirect points to shows once.
+_FLASH_CONTAINER_ID = "js-flash-container"
+
+
+def flash_errors(html: str, limit: int = 5) -> list[str]:
+    """The visible `flash-error` texts inside GitHub's flash container
+    (`#js-flash-container`), each truncated to 300 characters.
+
+    The container holds the one-time messages that the target of a redirect
+    shows, such as why GitHub refused a submission. Unlike `page_errors`,
+    this ignores errors elsewhere on the page, such as permanent notices,
+    and `flash-notice` or `flash-warn` messages. Hidden elements and the
+    container's `<template>` are skipped.
+    """
+    errors = []
     for element in visible_elements(parse_page(html)):
-        classes = set((element.attrib.get("class") or "").split())
-        if "flash-error" in classes:
-            bucket = flash
-        elif classes & {"error", "FormControl-inlineValidation"}:
-            bucket = inline
-        else:
-            continue
-        text = " ".join("".join(element.itertext()).split())[:300]
-        if text and text not in bucket:
-            bucket.append(text)
-    return (flash or inline)[:limit]
+        if element.attrib.get("id") == _FLASH_CONTAINER_ID:
+            errors += [e for e in visible_elements(element) if "flash-error" in _classes(e)]
+    return _visible_texts(errors, limit)
 
 
 def response_summary(response: requests.Response) -> str:
