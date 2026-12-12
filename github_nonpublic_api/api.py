@@ -28,6 +28,30 @@ from configobj import ConfigObj
 from typing import Optional
 
 from github_nonpublic_api import forms
+# Public exceptions, so that callers can handle every error an operation
+# raises with `from github_nonpublic_api import api`.
+from github_nonpublic_api.app_pages import AppNotFoundError as AppNotFoundError
+from github_nonpublic_api.app_pages import InvalidAppChangeError as InvalidAppChangeError
+from github_nonpublic_api.forms import FormError as FormError
+from github_nonpublic_api.forms import FormRejectedError as FormRejectedError
+from github_nonpublic_api.forms import OutcomeUnknownError as OutcomeUnknownError
+from github_nonpublic_api.forms import PageShapeError as PageShapeError
+from github_nonpublic_api.forms import VerificationError as VerificationError
+
+__all__ = [
+    "GITHUB_URL",
+    "Api",
+    "AppNotFoundError",
+    "FormError",
+    "FormRejectedError",
+    "InvalidAppChangeError",
+    "LoginChallengeError",
+    "OrganizationUsage",
+    "OutcomeUnknownError",
+    "PageShapeError",
+    "VerificationError",
+    "create_login_session",
+]
 
 GITHUB_URL = "https://github.com"
 
