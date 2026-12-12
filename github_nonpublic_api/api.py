@@ -36,8 +36,8 @@ class LoginChallengeError(forms.FormError, RuntimeError):
     """Login did not complete: GitHub rejected the credentials or the
     two-factor code, showed a captcha or device verification page, or asked
     for a two-factor code that no callback can provide. Or GitHub answered a
-    request with its sign-in or sudo confirmation page instead of acting on
-    it."""
+    request with its sign-in page, or with its confirm access (sudo) page
+    that `Api` could not answer, instead of acting on it."""
 
 
 # Names of form fields whose values are credentials: the sign-in password,
@@ -181,9 +181,523 @@ def _get_url_with_session(session, url: str):
 
 def _is_login_page(url: str) -> bool:
     """True for GitHub's sign-in, failed sign-in, two-factor and device
-    verification pages (/login..., /session, /sessions/...)."""
+    verification pages (/login..., /session, /sessions/...). Also true for
+    the confirm access page's path, /sessions/sudo: callers that answer that
+    page check `_is_confirm_access_page` first."""
     path = urlparse(url).path.rstrip("/")
     return path in ("/login", "/session") or path.startswith(("/login/", "/sessions/"))
+
+
+# GitHub's confirm access page ("sudo mode"): before some sensitive actions
+# GitHub asks a signed-in user to authenticate again, with a password or a
+# two-factor code, and its form posts to the same path. `_is_login_page` also
+# matches this path, so callers that answer the page check for it first.
+_CONFIRM_ACCESS_PATH = "/sessions/sudo"
+# The name of the input that takes a two-factor code on the confirm access
+# form: GitHub's authenticator app (TOTP) input, captured on GitHub Enterprise
+# Server 3.21 (tests/confirm_access.html) with autocomplete="off". No other
+# code input is recognized: no capture, GitHub documentation or other source
+# shows one on this form (GitHub doesn't offer SMS codes there), and an input
+# that isn't recognized is never filled in.
+_CONFIRM_ACCESS_CODE_FIELD = "sudo_app_otp"
+# Every field, other than the password or code input, that the captured
+# confirm access forms submit (tests/confirm_access.html and
+# tests/confirm_access_enterprise.html, GitHub Enterprise Server 3.21): the
+# CSRF token; id with organization_id or slug, which echo the route
+# parameters of the page GitHub guarded (slug, the enterprise's, is seen on
+# the page in place of an enterprise app page, whose route is
+# /enterprises/:slug/settings/apps/:id); sudo_return_to; and the password
+# form's credential_type. A form that would submit any other field is not
+# answered, and nothing is sent: GitHub may echo the parameters of a guarded
+# request in the form, and for a guarded POST those could include its body
+# (such as _method or transfer_to), so that submitting the form could
+# perform that action again. The page GitHub renders in place of a guarded
+# POST does exactly that, and is never answered either (see
+# `_resubmitting_confirm_access_forms`).
+_CONFIRM_ACCESS_FORM_FIELDS = frozenset(
+    {"authenticity_token", "id", "organization_id", "slug", "sudo_return_to", "credential_type"}
+)
+# Redirects that ask the client to send the same request, POST and body
+# included, to the Location.
+_REPEAT_REQUEST_REDIRECTS = (307, 308)
+# The credential inputs of the confirm access forms, by name.
+_CONFIRM_ACCESS_CREDENTIAL_FIELDS = frozenset({"sudo_password", _CONFIRM_ACCESS_CODE_FIELD})
+
+
+def _is_confirm_access_url(url: str) -> bool:
+    return forms.ascii_lower(urlparse(url).path.rstrip("/")) == _CONFIRM_ACCESS_PATH
+
+
+def _confirm_access_forms(doc, page_url: str) -> list:
+    """The visible POST forms in `doc` (see `forms.visible_elements`) that
+    submit to GitHub's confirm access path on `page_url`'s origin and take a
+    password or a two-factor code."""
+    found = []
+    for element in forms.visible_elements(doc):
+        if element.tag != "form":
+            continue
+        action = forms.action_url(element, page_url)
+        is_post = (element.attrib.get("method") or "get").lower() == "post"
+        if (
+            is_post
+            and forms.same_origin(action, page_url)
+            and _is_confirm_access_url(action)
+            and (_password_fields(doc, element) or _code_fields(doc, element))
+        ):
+            found.append(element)
+    return found
+
+
+def _has_confirm_access_markers(doc) -> bool:
+    """True if `doc` has a mark of the confirm access page other than its
+    forms: a title that says "Confirm access", or the page's
+    <div id="sudo"> or <sudo-credential-options> element."""
+    title = doc.find(".//title")
+    title_text = " ".join("".join(title.itertext()).split()) if title is not None else ""
+    if "confirm access" in forms.ascii_lower(title_text):
+        return True
+    return any(
+        element.tag == "sudo-credential-options"
+        or (element.tag == "div" and element.attrib.get("id") == "sudo")
+        for element in doc.iter()
+    )
+
+
+def _resubmitting_confirm_access_forms(doc, page_url: str) -> list:
+    """The confirm access forms in `doc` that post back to the request
+    GitHub guarded, which `page_url` names; empty if there are none.
+
+    GitHub answers a guarded POST that needs access confirmed with its
+    confirm access page rendered in place (an HTTP 200 at the POST's URL),
+    whose forms post to the POST's own action instead of to the confirm
+    access path, carrying the POST's fields (such as _method and
+    transfer_to) next to the credential input: submitting one would send
+    the guarded request again (captured on GitHub Enterprise Server 3.21,
+    tests/confirm_access_post.html). These are the POST forms, shown or
+    not, whose action is `page_url`'s path on its origin (ignoring ASCII case
+    and the query) and that have a sudo_password or sudo_app_otp input, on a
+    page that carries the confirm access page's title, <div id="sudo"> or
+    <sudo-credential-options>. The confirm access page itself, at the
+    confirm access path, has none: its forms post to that path and are
+    answered as usual. GitHub's other pages have none either: their forms
+    (such as an app's transfer form) take no sudo_* input.
+    """
+    if _is_confirm_access_url(page_url) or not _has_confirm_access_markers(doc):
+        return []
+    page_path = forms.ascii_lower(urlparse(page_url).path.rstrip("/"))
+    found = []
+    for form in doc.iter("form"):
+        if (form.attrib.get("method") or "get").lower() != "post":
+            continue
+        action = forms.action_url(form, page_url)
+        if not forms.same_origin(action, page_url):
+            continue
+        if forms.ascii_lower(urlparse(action).path.rstrip("/")) != page_path:
+            continue
+        controls, _ = forms.browser_controls(doc, form)
+        if any(
+            c.tag == "input" and c.attrib.get("name") in _CONFIRM_ACCESS_CREDENTIAL_FIELDS
+            for c in controls
+        ):
+            found.append(form)
+    return found
+
+
+def _is_resubmitting_confirm_access_page(response: requests.Response) -> bool:
+    """True if `response` renders GitHub's confirm access page with forms
+    that post back to the request it answers (see
+    `_resubmitting_confirm_access_forms`), as GitHub answers a guarded POST
+    that needs access confirmed.
+
+    Such a page is never answered. Its forms carry the guarded POST's
+    fields, so answering one would resend that POST with the credential
+    attached, performing the action in the same request as the
+    confirmation, and this library never resends a POST whose outcome it
+    doesn't know. The operation instead starts again from its state read,
+    whose GET draws the confirm access page that posts to the confirm access
+    path; that page is answered once.
+
+    `_is_confirm_access_page` doesn't recognize this page (its forms don't
+    post to the confirm access path); callers check this first.
+    """
+    if 300 <= response.status_code < 400:
+        return False
+    return bool(_resubmitting_confirm_access_forms(forms.parse_page(response.text), response.url))
+
+
+def _enabled_inputs(doc, form) -> list:
+    return [
+        c for c in forms.enabled_controls(doc, form) if c.tag == "input" and c.attrib.get("name")
+    ]
+
+
+def _password_fields(doc, form) -> list:
+    """Names of `form`'s enabled password inputs."""
+    return [
+        c.attrib["name"] for c in _enabled_inputs(doc, form)
+        if (c.attrib.get("type") or "").lower() == "password"
+    ]
+
+
+def _code_fields(doc, form) -> list:
+    """Names of `form`'s enabled inputs that take a two-factor code (see
+    `_CONFIRM_ACCESS_CODE_FIELD`)."""
+    return [
+        c.attrib["name"] for c in _enabled_inputs(doc, form)
+        if (c.attrib.get("type") or "text").lower() not in ("hidden", "password", "checkbox", "radio")
+        and c.attrib["name"] == _CONFIRM_ACCESS_CODE_FIELD
+    ]
+
+
+def _same_confirm_access_form(doc, form, other, page_url: str) -> bool:
+    """True if `form` and `other` submit the same fields to the same URL
+    (their values, such as CSRF tokens, may differ)."""
+
+    def shape(f):
+        return forms.action_url(f, page_url), [name for name, _ in forms.browser_form_data(doc, f)]
+
+    return shape(form) == shape(other)
+
+
+def _is_confirm_access_page(response: requests.Response) -> bool:
+    """True if `response` is, redirects to, or renders in place GitHub's
+    confirm access page: its final URL has the page's path; or it is an
+    unfollowed redirect whose `Location` on the same origin has that path; or
+    it carries a visible confirm access form. GitHub can answer a request for
+    a guarded page with the confirm access page itself: a 200 at the
+    requested URL, without a redirect.
+
+    The page GitHub renders in place of a guarded POST, whose forms post
+    back to that POST's action, is not recognized here; see
+    `_is_resubmitting_confirm_access_page`, which callers check first.
+    Check this before `_is_login_page`, which matches the page's path too.
+    """
+    if _is_confirm_access_url(response.url):
+        return True
+    if 300 <= response.status_code < 400:
+        location = response.headers.get("Location")
+        if not location:
+            return False
+        target = urljoin(response.url, location)
+        return forms.same_origin(target, response.url) and _is_confirm_access_url(target)
+    return bool(_confirm_access_forms(forms.parse_page(response.text), response.url))
+
+
+def _forget_request_bodies(*objects) -> None:
+    """Removes the body of the requests behind each of `objects` (a
+    response or a `requests` error, or None): after a confirmation it holds
+    the password or two-factor code, which must not stay readable from an
+    answer or an error that leaves the confirmer. That includes the request
+    `requests` prepares to follow an unfollowed redirect (`Response.next`),
+    which keeps the body for a 307 or 308.
+
+    Unlike `_redact_request_bodies`, which keeps the harmless fields of a
+    sign-in error's form, this drops each body whole: a confirmation's form
+    holds little besides the credential and a CSRF token, so nothing in it is
+    worth keeping."""
+    for obj in objects:
+        response = obj if isinstance(obj, requests.Response) else getattr(obj, "response", None)
+        for request in (
+            getattr(obj, "request", None),
+            getattr(response, "request", None),
+            getattr(response, "next", None),
+        ):
+            if request is None:
+                continue
+            if hasattr(request, "body"):  # A PreparedRequest.
+                request.body = None
+            if hasattr(request, "data"):  # A Request that wasn't prepared.
+                request.data = None
+
+
+class _AccessConfirmer:
+    """Answers GitHub's confirm access page at most once.
+
+    Each operation creates one (see `Api._access_confirmer`) and calls it
+    with a response that `_is_confirm_access_page` recognized. It submits
+    one of the page's forms once, without following the redirect GitHub
+    answers with: the password form when one is visible (GitHub shows one to
+    clients without script, inside <noscript>, next to its authenticator app
+    form; copies of the same form count once) and a password was given, so
+    no TOTP step is spent; otherwise the two-factor code form, with a code
+    from `tfa_callback`. It returns when GitHub answers with a redirect to
+    somewhere on the GitHub origin other than the confirm access or sign-in
+    page. That doesn't prove GitHub accepted the confirmation: the caller's
+    next request shows whether it did, and a second confirm access page then
+    raises `LoginChallengeError`. The caller sends a GET once more, but
+    doesn't resend a guarded POST: it starts its operation again from the
+    step that reads the state, which decides whether to submit a fresh form.
+
+    Credentials are sent only to a confirm access form on `base_url`'s
+    origin (scheme, host, and port), never appear in messages or `repr`, and
+    are removed from the request objects of the answer and of any error.
+    """
+
+    def __init__(
+        self,
+        session: requests.Session,
+        base_url: str,
+        password: Optional[str],
+        tfa_callback,
+        timeout: int,
+    ):
+        self._session = session
+        self._base_url = base_url
+        self._password = password
+        self._tfa_callback = tfa_callback
+        self._timeout = timeout
+        self.used = False
+
+    def __repr__(self) -> str:
+        return f"<_AccessConfirmer base_url={self._base_url!r} used={self.used}>"
+
+    def __call__(self, response: requests.Response) -> None:
+        """Confirms access on the confirm access page in `response`.
+
+        Raises:
+            LoginChallengeError: The confirmer was already used in this call;
+                the page couldn't be opened, isn't on the GitHub origin, has
+                forms that post back to the request GitHub guarded (see
+                `_resubmitting_confirm_access_forms`), or has no single form
+                to answer; the form would submit a field
+                outside `_CONFIRM_ACCESS_FORM_FIELDS`; the form needs a
+                password and there is none, or a two-factor code and there is
+                no `tfa_callback` or it returned None or an empty code
+                (nothing is sent); or GitHub didn't accept the confirmation
+                (it redirected back to the confirm access page, to the
+                sign-in page or off the GitHub origin, or answered with a
+                page or a client error instead of a redirect, or with a 307
+                or 308 redirect to a GET's confirm access page).
+            forms.OutcomeUnknownError: GitHub answered the confirmation with
+                a 307 or 308 redirect, which asks for the confirmation's POST
+                to be sent again to its Location, and `response` answered a
+                POST. The redirect isn't followed, but GitHub may have kept
+                the guarded POST to perform it once access is confirmed, so
+                whether it took effect is unknown.
+            requests.HTTPError: Retries on a rate limit or server error
+                opening the page were exhausted, or GitHub rate limited the
+                confirmation or answered it with a server error (5xx); its
+                `response` tells which.
+            requests.ConnectionError, requests.Timeout: The confirmation got
+                no answer: the connection failed or broke off, or timed out.
+                It is the type of the transport error it is chained to (the
+                nearest type `requests` defines), or `requests.ConnectionError`
+                if that was neither.
+            requests.RequestException: The page couldn't be fetched.
+
+        Any exception `tfa_callback` raises propagates unchanged, and
+        nothing is sent then.
+
+        A confirmation changes no app state, so a server error or a lost
+        answer is a connection failure, not an unknown outcome
+        (`forms.OutcomeUnknownError`): the confirmation is never resent, and
+        the operation may be called again. The request bodies of the answer
+        and of these errors, including a chained one, are removed, since
+        they carry the credential.
+        """
+        summary = forms.response_summary(response)
+        if self.used:
+            raise LoginChallengeError(
+                f"GitHub asked to confirm access again in the same call: {summary}",
+                summary=summary,
+            )
+        self.used = True
+        guarded_request = getattr(response, "request", None)
+        guards_post = (getattr(guarded_request, "method", None) or "").upper() == "POST"
+        page = self._open_page(response)
+        summary = forms.response_summary(page)
+
+        def challenge(problem: str) -> LoginChallengeError:
+            return LoginChallengeError(f"Could not confirm access: {problem}: {summary}", summary=summary)
+
+        if not forms.same_origin(page.url, self._base_url):
+            raise challenge("the confirm access page is not on the GitHub origin")
+        doc = forms.parse_page(page.text)
+        # Answering would resend the guarded POST, credential attached; see
+        # `_is_resubmitting_confirm_access_page`.
+        if _resubmitting_confirm_access_forms(doc, page.url):
+            raise challenge(
+                "the page's forms post back to the request GitHub guarded, with that request's "
+                "fields, instead of to the confirm access path, so answering one would send that "
+                "request again; it is not answered"
+            )
+        candidates = _confirm_access_forms(doc, page.url)
+        password_forms = [f for f in candidates if _password_fields(doc, f)]
+        code_forms = [f for f in candidates if not _password_fields(doc, f)]
+        if password_forms and (self._password or not code_forms):
+            # GitHub repeats its password form inside <noscript>, so a page
+            # can show the same form twice; copies are answered once.
+            form = password_forms[0]
+            if len(_password_fields(doc, form)) != 1 or any(
+                not _same_confirm_access_form(doc, other, form, page.url)
+                for other in password_forms[1:]
+            ):
+                raise challenge("expected one confirm access form with one password field")
+            if not self._password:
+                raise challenge("the form asks for a password, but none was given")
+            field = _password_fields(doc, form)[0]
+        elif code_forms:
+            # Also when the page offers a password form but no password was
+            # given: the code form confirms access as well.
+            if len(code_forms) != 1 or len(_code_fields(doc, code_forms[0])) != 1:
+                raise challenge("expected one confirm access form with one two-factor code field")
+            form = code_forms[0]
+            if self._tfa_callback is None:
+                raise challenge(
+                    "the page asks for a password or a two-factor code, but neither a password nor "
+                    "a tfa_callback was given"
+                    if password_forms
+                    else "the form asks for a two-factor code, but no tfa_callback was given"
+                )
+            field = _code_fields(doc, form)[0]
+        else:
+            raise challenge("the page has no confirm access form with a password or code field")
+
+        unexpected = sorted(
+            {name for name, _ in forms.browser_form_data(doc, form)}
+            - _CONFIRM_ACCESS_FORM_FIELDS
+            - {field}
+        )
+        if unexpected:
+            raise challenge(
+                f"the confirm access form has fields that the captured page doesn't have "
+                f"({', '.join(unexpected)}), which could repeat the request GitHub guarded"
+            )
+        if field == _CONFIRM_ACCESS_CODE_FIELD:
+            code = self._tfa_callback()
+            if code is None or not str(code).strip():
+                raise challenge("tfa_callback returned no two-factor code")
+            credential = str(code)
+        else:
+            credential = self._password
+        data = forms.browser_form_data(doc, form, values={field: credential})
+        submit_url = forms.action_url(form, page.url)
+        logging.info("Confirming access at %s", submit_url)
+        answer = self._submit(submit_url, data)
+        self._check_answer(answer, submit_url, guards_post)
+
+    def _submit(self, submit_url: str, data) -> requests.Response:
+        """POSTs the confirmation once, without following redirects, and
+        returns any answer, with its request body removed; `_check_answer`
+        judges it.
+
+        Unlike `forms.submit_once`, it raises a `requests` error instead of
+        `forms.OutcomeUnknownError` when no answer arrives, since a
+        confirmation changes no app state. The error keeps its type and cause
+        (the transport error, whose request body is removed first), so a
+        caller can still tell a timeout from a broken connection.
+        """
+        try:
+            answer = self._session.request(
+                method="POST", url=submit_url, data=data, allow_redirects=False, timeout=self._timeout
+            )
+        except requests.RequestException as e:
+            _forget_request_bodies(e)
+            if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+                # The nearest type that requests defines: an adapter's own
+                # subclass may not take a message alone.
+                error_type = next(
+                    t for t in type(e).__mro__ if t.__module__ == requests.exceptions.__name__
+                )
+            elif forms._never_sent(e):
+                # Raised while preparing the request, such as an invalid URL.
+                raise
+            else:
+                # The answer broke off, such as a ChunkedEncodingError.
+                error_type = requests.ConnectionError
+            raise error_type(
+                f"Could not confirm access: POST {submit_url} got no answer: {e!r}"
+            ) from e
+        _forget_request_bodies(answer)
+        return answer
+
+    def _open_page(self, response: requests.Response) -> requests.Response:
+        """The confirm access page: `response` itself, or the page its
+        redirect points to."""
+        if not 300 <= response.status_code < 400:
+            return response
+        target = urljoin(response.url, response.headers.get("Location", ""))
+        summary = forms.response_summary(response)
+        if not forms.same_origin(target, self._base_url):
+            raise LoginChallengeError(
+                f"Could not confirm access: the redirect to the confirm access page leaves the "
+                f"GitHub origin: {summary}",
+                summary=summary,
+            )
+        try:
+            page = forms.request_with_retry(self._session, "GET", target, timeout=self._timeout)
+        except requests.HTTPError as e:
+            if e.response is None or forms.is_retryable(e.response):
+                raise
+            error_summary = forms.response_summary(e.response)
+            raise LoginChallengeError(
+                f"Could not open the confirm access page: {error_summary}", summary=error_summary
+            ) from e
+        if not _is_confirm_access_url(page.url) and _is_login_page(page.url):
+            page_summary = forms.response_summary(page)
+            raise LoginChallengeError(
+                f"GitHub sent the confirm access page's redirect to its sign-in page: {page_summary}",
+                summary=page_summary,
+            )
+        return page
+
+    def _check_answer(self, answer: requests.Response, submit_url: str, guards_post: bool) -> None:
+        """Returns if GitHub answered the confirmation with a redirect that
+        doesn't send it back to a confirm access or sign-in page; raises
+        otherwise. `guards_post` tells whether the confirm access page
+        answered a POST."""
+        summary = forms.response_summary(answer)
+        errors = forms.page_errors(answer.text)
+
+        def rejected(problem: str) -> LoginChallengeError:
+            visible = f" Visible errors: {'; '.join(errors)}." if errors else ""
+            return LoginChallengeError(
+                f"GitHub did not accept the access confirmation: {problem}: {summary}.{visible}",
+                summary=summary,
+                errors=errors,
+            )
+
+        if 300 <= answer.status_code < 400:
+            location = answer.headers.get("Location")
+            if not location:
+                raise rejected("it answered with a redirect without a Location")
+            if answer.status_code in _REPEAT_REQUEST_REDIRECTS:
+                # Following it would send the confirmation's POST again, to
+                # wherever it points; it isn't followed.
+                if guards_post:
+                    raise forms.OutcomeUnknownError(
+                        f"GitHub answered the access confirmation with a redirect that asks for "
+                        f"its POST to be sent again ({answer.status_code}); it was not, but GitHub "
+                        f"answered a POST with its confirm access page and may perform that POST "
+                        f"once access is confirmed, so whether it took effect is unknown: {summary}",
+                        summary=summary,
+                    )
+                raise rejected(
+                    f"it answered with a redirect that asks for its POST to be sent again "
+                    f"({answer.status_code})"
+                )
+            target = urljoin(submit_url, location)
+            if not forms.same_origin(target, submit_url):
+                raise rejected("it redirected off the GitHub origin")
+            if _is_confirm_access_url(target):
+                raise rejected("it redirected back to its confirm access page")
+            if _is_login_page(target):
+                raise rejected("it redirected to its sign-in page")
+            return
+        if answer.status_code >= 500:
+            raise requests.HTTPError(
+                f"Could not confirm access: GitHub answered the confirmation with a server error: "
+                f"{summary}",
+                response=answer,
+            )
+        if forms.is_retryable(answer):
+            answer.raise_for_status()
+        if not 200 <= answer.status_code < 300:
+            raise rejected("it answered with a client error")
+        # Redirects aren't followed and the form posts to the confirm access
+        # path, so a 2xx answer is a page rendered at that path (the confirm
+        # access page again) instead of a redirect that sends the session on.
+        raise rejected("it answered with a page at the confirm access URL instead of a redirect")
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -620,17 +1134,41 @@ class Api(object):
         `base_url` is the GitHub web root: "https://github.com" (the default)
         or a GitHub Enterprise Server URL such as "https://github.example.com".
 
+        `password` and `tfa_callback` are kept, in private attributes, also
+        when a session is given: operations that GitHub guards with its
+        confirm access (sudo) page answer it with them, and never sign in.
+        `username` is used only to sign in; the confirm access page doesn't
+        ask for it, so it isn't kept.
+
         Raises:
             ValueError: `base_url` is not the absolute http(s) URL of a web
                 root.
         """
         self._base_url = _normalize_base_url(base_url)
+        self._password = password
+        self._tfa_callback = tfa_callback
         self._session = session or create_login_session(
             username=username,
             password=password,
             tfa_callback=tfa_callback,
             session=session,
             base_url=self._base_url,
+        )
+
+    def _access_confirmer(self, timeout: int) -> _AccessConfirmer:
+        """A confirmer for one operation: it answers GitHub's confirm access
+        page in the response it is given once, with this `Api`'s
+        credentials, and raises `LoginChallengeError` if called again (see
+        `_AccessConfirmer`).
+
+        Operations that GitHub may guard with that page, such as changes to
+        a GitHub App's settings, each create one internally; their callers
+        don't opt in or do anything else. Without a password or a
+        `tfa_callback` that the page can take, the confirmer raises
+        `LoginChallengeError` and submits nothing.
+        """
+        return _AccessConfirmer(
+            self._session, self._base_url, self._password, self._tfa_callback, timeout
         )
 
     def request_usage(self, enterprise_name: str, days: int = 30) -> requests.Response:
