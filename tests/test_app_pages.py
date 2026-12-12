@@ -132,9 +132,15 @@ class GetAppPageTest(_Base):
     def test_get_app_page_confirms_at_most_once_whatever_the_confirmer_allows(self):
         # get_app_page's own guard, with a confirmer that never refuses.
         confirmations = []
+
+        def confirm(response):
+            confirmations.append(response)
+            # Bounds the loop if get_app_page didn't.
+            self.assertLessEqual(len(confirmations), 2, 'confirmed more than once')
+
         self.github.get(PAGE, body=self.sudo_page)
         with self.assertRaisesRegex(api.LoginChallengeError, 'right after a confirmation'):
-            app_pages.get_app_page(self.session, PAGE, 5, confirmations.append)
+            app_pages.get_app_page(self.session, PAGE, 5, confirm)
         self.assertEqual(len(confirmations), 1)
         self.assertEqual(self._sent(), [('GET', PAGE), ('GET', PAGE)])
 
@@ -587,3 +593,44 @@ class PathMatchingTest(TestCase):
         self.assertTrue(app_pages.same_path('/A/Kb/', '/a/kB'))
         self.assertFalse(app_pages.same_path('/a/\u212a', '/a/k'))  # Kelvin sign.
         self.assertFalse(app_pages.same_path('/\u017fx', '/sx'))  # Long s.
+
+    def test_transfer_links_are_distinct_same_origin_paths(self):
+        doc = forms.parse_page(
+            '<a href="/enterprises/test-enterprise/settings/apps/transfers/1">a</a>'
+            '<a href="/Enterprises/Test-Enterprise/settings/apps/transfers/1/">b</a>'
+            '<a href="https://other.example.com/enterprises/x/settings/apps/transfers/2">c</a>'
+            '<a href="http://github.example.com/enterprises/x/settings/apps/transfers/3">c</a>'
+            '<a href="/enterprises/test-enterprise/settings/apps/transfers/1/accept">d</a>'
+            '<a href="/enterprises/test-enterprise/settings/apps">e</a>'
+            '<a href="/enterprises/x/settings/apps/tran\u017ffers/4">f</a>')
+        self.assertEqual(app_pages.transfer_links(doc, PAGE),
+                         ['/enterprises/test-enterprise/settings/apps/transfers/1'])
+
+    def test_enterprise_transfer_path_pattern(self):
+        pattern = app_pages.enterprise_transfer_path_pattern('test.enterprise')
+        self.assertTrue(pattern.fullmatch('/Enterprises/TEST.ENTERPRISE/settings/apps/transfers/12'))
+        self.assertFalse(pattern.fullmatch('/enterprises/testxenterprise/settings/apps/transfers/12'))
+        self.assertFalse(pattern.fullmatch('/enterprises/test.enterprise/settings/apps/transfers/x'))
+        self.assertFalse(pattern.fullmatch('/organizations/test.enterprise/settings/apps/transfers/1'))
+        # Only ASCII letters match ignoring case: not the long s or the Kelvin
+        # sign, which re.I alone would match.
+        self.assertFalse(pattern.fullmatch('/enterprises/te\u017ft.enterprise/settings/apps/transfers/1'))
+        kube = app_pages.enterprise_transfer_path_pattern('kube')
+        self.assertFalse(kube.fullmatch('/enterprises/\u212aube/settings/apps/transfers/1'))
+
+
+class ApiRetryLimitsTest(TestCase):
+
+    def test_negative_retry_limits_raise_value_error_before_signing_in(self):
+        for kwargs in (dict(max_retries=-1), dict(max_delay=-0.5)):
+            with self.subTest(kwargs), mock.patch.object(api, 'create_login_session') as login:
+                with self.assertRaisesRegex(ValueError, 'must not be negative'):
+                    api.Api(username='u', password='p', base_url=BASE, **kwargs)
+                login.assert_not_called()
+
+    def test_zero_retry_limits_are_accepted(self):
+        gh = api.Api(username='u', password='p', session=requests.Session(), base_url=BASE,
+                     max_retries=0, max_delay=0)
+        self.assertEqual((gh._max_retries, gh._max_delay), (0, 0))
+        confirm = gh._access_confirmer(timeout=5)
+        self.assertEqual((confirm._max_retries, confirm._max_delay), (0, 0))
