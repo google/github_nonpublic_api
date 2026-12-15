@@ -359,6 +359,241 @@ class TestCreateLoginSession(TestCase):
                 api.Api(username='u', password='p', session=requests.Session(), base_url=bad)
 
 
+class TestSignInDoesNotLeakCredentials(TestCase):
+    """Neither logs nor errors from signing in carry the password or code."""
+
+    BASE = 'https://github.example.com'
+    PASSWORD = 'PASSWORD-MARKER-hunter2'
+    OTP = '918273'
+    CSRF = 'CSRF-MARKER-token'
+    NONCE = 'NONCE-MARKER-n0nce'
+    # The password form as sent, redacted.
+    REDACTED_SIGN_IN_FORM = [('authenticity_token', '[REDACTED]'), ('commit', 'Sign in'),
+                             ('login', 'octocat'), ('password', '[REDACTED]')]
+    LOGIN_PAGE = (
+        '<form action="/session" method="post">'
+        f'<input type="hidden" name="authenticity_token" value="{CSRF}">'
+        '<input name="login"><input type="password" name="password">'
+        '<input type="submit" name="commit" value="Sign in"></form>')
+    TWO_FACTOR_PAGE = (
+        '<form action="/sessions/two-factor" method="post">'
+        f'<input type="hidden" name="authenticity_token" value="{CSRF}">'
+        '<input name="otp"></form>')
+
+    def setUp(self):
+        self.github = FakeGitHub(self)
+        self._add_pages()
+
+    def _add_pages(self):
+        self.github.get(self.BASE + '/login', body=self.LOGIN_PAGE)
+        self.github.get(self.BASE + '/sessions/two-factor', body=self.TWO_FACTOR_PAGE)
+        self.github.get(self.BASE + '/', body='<html>Dashboard</html>')
+
+    def _sign_in(self, session=None):
+        return api.create_login_session(
+            username='octocat', password=self.PASSWORD, tfa_callback=lambda: self.OTP,
+            session=session, base_url=self.BASE)
+
+    def _assert_no_credentials(self, text):
+        if isinstance(text, bytes):
+            text = text.decode('latin-1')
+        for secret in (self.PASSWORD, self.OTP, self.CSRF, self.NONCE):
+            self.assertNotIn(secret, text or '')
+
+    def _assert_content_length(self, request):
+        body = request.body.encode() if isinstance(request.body, str) else request.body
+        self.assertEqual(request.headers['Content-Length'], str(len(body)))
+        self.assertNotIn('Transfer-Encoding', request.headers)
+
+    def _fail_after_redirect_with_new_body(self, new_body):
+        """Signs in with the password POST redirected (307, so the body is
+        kept) to a POST that fails, with `new_body(request)` changing that
+        POST's body first, as a hook or auth handler might. Returns the
+        error and the two POSTs it holds."""
+        self.github.post(self.BASE + '/session', status=307,
+                         headers={'Location': self.BASE + '/sessions/verify'})
+        self.github.post(self.BASE + '/sessions/verify', status=503)
+        with self.assertRaises(requests.HTTPError) as ctx:
+            self._sign_in(session=_NewBodyOnRedirectSession(new_body))
+        error = ctx.exception
+        self.assertEqual(len(error.response.history), 1)
+        first, second = error.response.history[0].request, error.request
+        self.assertEqual(second.url, self.BASE + '/sessions/verify')
+        # The password POST is redacted on its own terms.
+        self.assertEqual(parse_qsl(first.body), self.REDACTED_SIGN_IN_FORM)
+        self._assert_content_length(first)
+        self._assert_no_credentials(second.body)
+        self._assert_content_length(second)
+        return error, first, second
+
+    def _assert_error_has_no_credentials(self, error):
+        self._assert_no_credentials(str(error))
+        self._assert_no_credentials(repr(error))
+        responses = [error.response, *error.response.history] if error.response is not None else []
+        bodies = [error.request.body] + [r.request.body for r in responses]
+        self.assertTrue(any(bodies), 'expected a request body to inspect')
+        for body in bodies:
+            self._assert_no_credentials(body)
+        # The body keeps the field names and harmless values.
+        sent = next(b for b in bodies if b)
+        self.assertIn('login=octocat', sent)
+        self.assertIn('authenticity_token=%5BREDACTED%5D', sent)
+
+    def test_debug_log_has_no_credentials(self):
+        self.github.post(self.BASE + '/session', status=302,
+                         headers={'Location': self.BASE + '/sessions/two-factor'})
+        self.github.post(self.BASE + '/sessions/two-factor', status=302,
+                         headers={'Location': self.BASE + '/'})
+        with self.assertLogs('absl', level='DEBUG') as logs:
+            self._sign_in()
+        form_logs = [r.getMessage() for r in logs.records if r.getMessage().startswith('Form data')]
+        self.assertEqual(len(form_logs), 2)
+        for record in logs.records:
+            self._assert_no_credentials(record.getMessage())
+        # The logs still show which fields were submitted.
+        self.assertIn("'password': '[REDACTED]'", form_logs[0])
+        self.assertIn("'login': 'octocat'", form_logs[0])
+        self.assertIn("'otp': '[REDACTED]'", form_logs[1])
+
+    def test_http_error_from_password_post_has_no_password(self):
+        self.github.post(self.BASE + '/session', status=500)
+        with self.assertRaises(requests.HTTPError) as ctx:
+            self._sign_in()
+        self.assertEqual(ctx.exception.response.status_code, 500)
+        self.assertEqual(ctx.exception.request.method, 'POST')
+        self._assert_error_has_no_credentials(ctx.exception)
+        self.assertIn('password=%5BREDACTED%5D', ctx.exception.request.body)
+        self.assertEqual(ctx.exception.request.headers['Content-Length'],
+                         str(len(ctx.exception.request.body)))
+
+    def test_http_error_after_password_post_redirect_has_no_password(self):
+        # The password POST is in the failed response's redirect history.
+        self.github.post(self.BASE + '/session', status=307,
+                         headers={'Location': self.BASE + '/sessions/verify'})
+        self.github.post(self.BASE + '/sessions/verify', status=302,
+                         headers={'Location': self.BASE + '/sessions/broken'})
+        self.github.get(self.BASE + '/sessions/broken', status=503)
+        with self.assertRaises(requests.HTTPError) as ctx:
+            self._sign_in()
+        self.assertEqual(len(ctx.exception.response.history), 2)
+        self._assert_error_has_no_credentials(ctx.exception)
+
+    def test_http_error_from_code_post_has_no_code(self):
+        self.github.post(self.BASE + '/session', status=302,
+                         headers={'Location': self.BASE + '/sessions/two-factor'})
+        self.github.post(self.BASE + '/sessions/two-factor', status=422)
+        with self.assertRaises(requests.HTTPError) as ctx:
+            self._sign_in()
+        self.assertIn('otp=%5BREDACTED%5D', ctx.exception.request.body)
+        self._assert_no_credentials(ctx.exception.request.body)
+        self._assert_no_credentials(ctx.exception.response.request.body)
+
+    def test_connection_error_from_password_post_has_no_password(self):
+        for error_type in (requests.ConnectionError, requests.ReadTimeout):
+            with self.subTest(error_type=error_type.__name__):
+                self.github.reset()
+                self._add_pages()
+                self.github.post(self.BASE + '/session',
+                                 body=lambda request, t=error_type: t('dropped', request=request))
+                with self.assertRaises(error_type) as ctx:
+                    self._sign_in()
+                self.assertIsNone(ctx.exception.response)
+                self._assert_error_has_no_credentials(ctx.exception)
+
+    def test_each_request_body_is_redacted_on_its_own(self):
+        def new_body(request):
+            request.prepare_body({'login': 'octocat', 'step': 'verify', 'password': self.PASSWORD,
+                                  'nonce': self.NONCE}, None)
+
+        _, _, second = self._fail_after_redirect_with_new_body(new_body)
+        self.assertEqual(parse_qsl(second.body), [('login', 'octocat'), ('step', 'verify'),
+                                                  ('password', '[REDACTED]'),
+                                                  ('nonce', '[REDACTED]')])
+
+    def test_bytes_body_stays_bytes_with_its_encoding(self):
+        def new_body(request):
+            # A UTF-8 value, a Latin-1 value and the password.
+            request.body = (b'login=octocat&note=caf%C3%A9+au+lait&legacy=caf%E9&password='
+                            + self.PASSWORD.encode())
+            request.prepare_content_length(request.body)
+
+        _, _, second = self._fail_after_redirect_with_new_body(new_body)
+        self.assertEqual(second.body, b'login=octocat&note=caf%C3%A9+au+lait&legacy=caf%E9'
+                                      b'&password=%5BREDACTED%5D')
+
+    def test_body_that_is_not_a_url_encoded_form_is_replaced(self):
+        json_body = '{"login": "octocat", "password": "%s"}' % self.PASSWORD
+
+        def json(request):
+            request.headers.pop('Content-Type')
+            request.prepare_body(None, None, json={'login': 'octocat', 'password': self.PASSWORD})
+            self.assertEqual(request.headers['Content-Type'], 'application/json')
+
+        def json_without_content_type(request):
+            # Not parsed as a form, where the password would be in a name.
+            request.headers.pop('Content-Type')
+            request.body = json_body
+
+        def multipart(request):
+            request.headers.pop('Content-Type')
+            request.prepare_body(None, {'password': ('p.txt', self.PASSWORD)})
+            self.assertTrue(request.headers['Content-Type'].startswith('multipart/form-data'))
+
+        def form_text_as_plain_text(request):
+            # Only the form content type, or none, is parsed as a form.
+            request.headers['Content-Type'] = 'text/plain'
+            request.body = 'login=octocat&password=' + self.PASSWORD
+            request.prepare_content_length(request.body)
+
+        def generator(request):
+            request.headers.pop('Content-Length')
+            request.headers['Transfer-Encoding'] = 'chunked'
+            request.body = (chunk for chunk in [b'password=', self.PASSWORD.encode()])
+
+        def undecodable_bytes(request):
+            request.body = b'login=\xff&password=' + self.PASSWORD.encode()
+
+        cases = {
+            'json': (json, b'[REDACTED]'),
+            'json without content type': (json_without_content_type, '[REDACTED]'),
+            'multipart': (multipart, b'[REDACTED]'),
+            'form text as plain text': (form_text_as_plain_text, '[REDACTED]'),
+            'generator': (generator, '[REDACTED]'),
+            'undecodable bytes': (undecodable_bytes, b'[REDACTED]'),
+        }
+        for name, (new_body, placeholder) in cases.items():
+            with self.subTest(name):
+                self.github.reset()
+                self._add_pages()
+                _, _, second = self._fail_after_redirect_with_new_body(new_body)
+                self.assertEqual(second.body, placeholder)
+
+    def test_every_value_of_a_repeated_credential_field_is_redacted(self):
+        def new_body(request):
+            # requests sends each value of a list, like urlencode's doseq.
+            request.prepare_body({'login': 'octocat',
+                                  'password': [self.PASSWORD, 'second-' + self.PASSWORD],
+                                  'otp': (self.OTP,), 'scope': ['repo', 'user']}, None)
+
+        _, _, second = self._fail_after_redirect_with_new_body(new_body)
+        self.assertEqual(parse_qsl(second.body), [
+            ('login', 'octocat'), ('password', '[REDACTED]'), ('password', '[REDACTED]'),
+            ('otp', '[REDACTED]'), ('scope', 'repo'), ('scope', 'user')])
+
+
+class _NewBodyOnRedirectSession(requests.Session):
+    """A session that changes the body of each redirected request with
+    `new_body(request)` before sending it."""
+
+    def __init__(self, new_body):
+        super().__init__()
+        self._new_body = new_body
+
+    def rebuild_auth(self, prepared_request, response):
+        super().rebuild_auth(prepared_request, response)
+        self._new_body(prepared_request)
+
+
 MANIFEST = '{"name": "Test App", "redirect_url": "http://127.0.0.1/callback"}'
 CALLBACK = 'http://127.0.0.1/callback?code=c0de&state=s1'
 # The callback URL in the continue-setup page fixture.
@@ -397,7 +632,8 @@ class FakeGitHub:
 
     def add(self, method, url, body='', status=200, headers=None):
         """Answers `method` `url` with `status`, `headers` and `body`, or by
-        raising `body` if it is an exception."""
+        raising `body` if it is an exception, or the exception `body(request)`
+        returns if it is callable."""
         self._answers.setdefault((method, url), []).append((body, status, headers or {}))
 
     def get(self, url, **kwargs):
@@ -416,6 +652,8 @@ class FakeGitHub:
         body, status, headers = answers.pop(0) if len(answers) > 1 else answers[0]
         if isinstance(body, Exception):
             raise body
+        if callable(body):
+            raise body(request)
         headers = {'Content-Type': 'text/html; charset=utf-8', **headers}
         raw = urllib3.HTTPResponse(body=io.BytesIO(body.encode()), headers=headers,
                                    status=status, reason=http.HTTPStatus(status).phrase,
