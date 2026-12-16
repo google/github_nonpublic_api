@@ -18,7 +18,7 @@ import os.path
 import functools
 from enum import Enum
 import re
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
 
 import html5lib
 import pyotp
@@ -38,6 +38,88 @@ class LoginChallengeError(forms.FormError, RuntimeError):
     for a two-factor code that no callback can provide. Or GitHub answered a
     request with its sign-in or sudo confirmation page instead of acting on
     it."""
+
+
+# Names of form fields whose values are credentials: the sign-in password,
+# the two-factor code (otp), CSRF tokens, and anything else named like a
+# token, secret, nonce, key or session.
+_SECRET_FIELD_NAME = re.compile(r"password|otp|token|secret|csrf|nonce|session|key", re.I)
+
+# A request body that is plainly a URL-encoded form: name=value fields joined
+# by "&", made only of percent-escapes and the characters a URL's query may
+# have unescaped (RFC 3986), other than the separators "&", "=" and ";".
+# Anything else, such as JSON, is not parsed as a form, since a credential
+# could end up in what parses as a field name.
+_FORM_FIELD_TEXT = r"(?:[A-Za-z0-9\-._~!$'()*+,/:?@]|%[0-9A-Fa-f]{2})*"
+_FORM_FIELD = _FORM_FIELD_TEXT + "=" + _FORM_FIELD_TEXT
+_URL_ENCODED_FORM = re.compile(_FORM_FIELD + "(?:&" + _FORM_FIELD + ")*")
+
+
+def _redacted_form_fields(fields) -> list:
+    """`fields`, (name, value) pairs of a form, with the value of each
+    credential field (see `_SECRET_FIELD_NAME`) replaced by "[REDACTED]", for
+    logs and errors."""
+    return [
+        (name, forms.REDACTED if _SECRET_FIELD_NAME.search(str(name)) else value)
+        for name, value in fields
+    ]
+
+
+def _redacted_body(body, content_type):
+    """`body`, a request body, without credentials.
+
+    A URL-encoded form, as a str or bytes with no content type or the
+    `application/x-www-form-urlencoded` content type, keeps its fields in order
+    with the values of credential fields replaced (see `_redacted_form_fields`).
+    Any other body, such as multipart, JSON, a file or a generator, is replaced
+    by "[REDACTED]" whole.
+    """
+    placeholder = forms.REDACTED.encode() if isinstance(body, bytes) else forms.REDACTED
+    if isinstance(content_type, bytes):
+        content_type = content_type.decode("latin-1")
+    mime_type = (content_type or "application/x-www-form-urlencoded").split(";")[0]
+    if mime_type.strip().lower() != "application/x-www-form-urlencoded":
+        return placeholder
+    if isinstance(body, bytes):
+        text = body.decode("latin-1")
+    elif isinstance(body, str):
+        text = body
+    else:
+        return placeholder
+    if not _URL_ENCODED_FORM.fullmatch(text):
+        return placeholder
+    # Latin-1 maps each byte to one character and back, so values other than
+    # credentials keep their bytes whatever character set they were encoded in.
+    fields = parse_qsl(text, keep_blank_values=True, strict_parsing=True, encoding="latin-1")
+    redacted = urlencode(_redacted_form_fields(fields), encoding="latin-1")
+    return redacted.encode("ascii") if isinstance(body, bytes) else redacted
+
+
+def _redact_request_bodies(error: requests.RequestException) -> None:
+    """Removes credentials from the body of every request that `error` holds
+    (see `_redacted_body`).
+
+    requests keeps the sent request, whose body is the URL-encoded form
+    (with the sign-in form's password or two-factor code), on its errors
+    (`error.request`) and on responses (`error.response.request`, and
+    `.request` of each redirect in `error.response.history`). Each body is
+    redacted on its own, since the requests in a redirect chain need not have
+    been sent with the same body.
+    """
+    response = getattr(error, "response", None)
+    responses = [response, *response.history] if response is not None else []
+    requests_held = [getattr(error, "request", None)]
+    requests_held += [getattr(r, "request", None) for r in responses]
+    for request in requests_held:
+        if not isinstance(request, requests.PreparedRequest) or request.body is None:
+            continue
+        if isinstance(request.body, (str, bytes)) and not request.body:
+            continue
+        if not isinstance(request.body, (str, bytes)):
+            # A streamed body may have been sent chunked; the placeholder has a length.
+            request.headers.pop("Transfer-Encoding", None)
+        request.body = _redacted_body(request.body, request.headers.get("Content-Type"))
+        request.prepare_content_length(request.body)
 
 
 def _get_and_submit_form(
@@ -76,13 +158,17 @@ def _get_and_submit_form(
     if data_callback:
         data_callback(data)
 
-    logging.debug("Form data: %s", str(data))
+    logging.debug("Form data: %s", dict(_redacted_form_fields(data.items())))
 
     submit_url = urljoin(url, action_url)
     logging.info("Posting form to URL %s", submit_url)
 
-    response = session.post(submit_url, data=data)
-    response.raise_for_status()
+    try:
+        response = session.post(submit_url, data=data)
+        response.raise_for_status()
+    except requests.RequestException as e:
+        _redact_request_bodies(e)
+        raise
     return response
 
 
