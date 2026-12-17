@@ -23,8 +23,15 @@ through `form="..."`, and the submit button. This module provides:
 *   `find_form_by_action`: picks a form by its action path and Rails `_method`.
 *   `browser_form_data`: the entry list a browser's `FormData` would submit,
     optionally after simulated user edits.
+*   `action_url`, `enabled_controls` and `visible_elements`: where a form
+    submits to, which of its controls a browser submits, and which elements
+    a browser renders.
+*   `same_origin` and `ascii_lower`: compare URLs and names as GitHub does,
+    without Unicode case folding.
 *   `page_errors` and `response_summary`: what went wrong when GitHub rejects a
     submission, without returning the page body.
+*   `flash_errors`: the one-time error messages in GitHub's flash container,
+    which a redirect's target shows.
 *   `redacted_body_excerpt`: a short excerpt of a page with its tokens
     redacted, for diagnosing a page that changed shape.
 *   `describe_forms`: a redacted description of a page's forms, for verifying
@@ -37,7 +44,10 @@ through `form="..."`, and the submit button. This module provides:
 
 Failures are reported as `FormError` subclasses that carry the visible errors
 and a response summary, so callers can tell a rejected submission
-(`FormRejectedError`) from a page that changed shape (`PageShapeError`). A
+(`FormRejectedError`) from a page that changed shape (`PageShapeError`), and
+a submission whose outcome is unknown (`OutcomeUnknownError`) from one that
+GitHub accepted but that, as re-reading the state shows, did not take effect
+(`VerificationError`). A
 `PageShapeError` raised for a response, or an `OutcomeUnknownError` raised
 for a page that neither confirms nor rejects a submission, also carries a
 redacted excerpt of the page, outside the error message.
@@ -49,7 +59,7 @@ import random
 import re
 import time
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import html5lib
 import requests
@@ -120,6 +130,11 @@ class OutcomeUnknownError(FormError):
     The change may or may not have been applied; resending could apply it
     twice. Callers should read the current state before retrying.
     """
+
+
+class VerificationError(FormError):
+    """GitHub accepted a submission, but re-reading the state shows that it
+    did not take effect, and GitHub showed no error explaining why."""
 
 
 def configure_session_adapters(session: requests.Session) -> None:
@@ -385,6 +400,45 @@ def _is_descendant(element, ancestor, parents) -> bool:
     return False
 
 
+def enabled_controls(doc, form) -> list:
+    """The controls associated with `form` (see `browser_controls`) that no
+    `disabled` attribute or disabled fieldset disables."""
+    controls, parents = browser_controls(doc, form)
+    return [c for c in controls if not _is_disabled(c, parents)]
+
+
+def action_url(form, page_url: str) -> str:
+    """The absolute URL `form` submits to: its action resolved against
+    `page_url`, the URL of the page it is on, or `page_url` itself if it has
+    no action."""
+    return urljoin(page_url, form.attrib.get("action") or page_url)
+
+
+# Maps only ASCII capitals to lower case. str.lower() also folds characters
+# such as the Kelvin sign (U+212A) to ASCII letters, so it could make another
+# name or host compare equal.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(text: str) -> str:
+    """`text` with ASCII capitals, and only those, in lower case."""
+    return text.translate(_ASCII_LOWER)
+
+
+def same_origin(url: str, other_url: str) -> bool:
+    """True if `url` and `other_url` have the same scheme and network
+    location (host and port, as written), ignoring ASCII case.
+
+    Unlike comparing hosts alone, "http://host" is not the origin of
+    "https://host", so a page or redirect can't move a submission from
+    https to http."""
+    parsed, other = urlparse(url), urlparse(other_url)
+    return (ascii_lower(parsed.scheme), ascii_lower(parsed.netloc)) == (
+        ascii_lower(other.scheme),
+        ascii_lower(other.netloc),
+    )
+
+
 def _is_disabled(element, parents) -> bool:
     """True if `element` or a <fieldset disabled> ancestor disables it.
 
@@ -501,6 +555,12 @@ def browser_form_data(
 _HIDDEN_CLASSES = frozenset({"d-none", "ajax-error-message", "js-flash-template"})
 
 
+# An inline style that hides the element: display: none, possibly !important.
+_DISPLAY_NONE = re.compile(
+    r"(?:^|;)\s*display\s*:\s*none\s*(?:!\s*important\s*)?(?:;|$)", re.I | re.ASCII
+)
+
+
 def _is_hidden(element) -> bool:
     classes = set((element.attrib.get("class") or "").split())
     return (
@@ -509,7 +569,40 @@ def _is_hidden(element) -> bool:
         or "hidden" in element.attrib
         or element.attrib.get("aria-hidden") == "true"
         or bool(classes & _HIDDEN_CLASSES)
+        or bool(_DISPLAY_NONE.search(element.attrib.get("style") or ""))
     )
+
+
+def visible_elements(root):
+    """`root` and its descendants in tree order, skipping every element a
+    browser doesn't render and everything inside one: hidden elements (the
+    `hidden` attribute, `aria-hidden`, an inline `display: none`, GitHub's
+    hiding classes, a closed `<dialog>`, `<template>`, `<script>` and
+    `<style>`) and the contents of a closed `<details>` other than its
+    first `<summary>`."""
+    if _is_hidden(root):
+        return
+    yield root
+    children = list(root)
+    if root.tag == "details" and "open" not in root.attrib:
+        children = [c for c in children if c.tag == "summary"][:1]
+    for child in children:
+        yield from visible_elements(child)
+
+
+def _classes(element) -> set[str]:
+    return set((element.attrib.get("class") or "").split())
+
+
+def _visible_texts(elements, limit: int) -> list[str]:
+    """The distinct, whitespace-collapsed texts of `elements`, each
+    truncated to 300 characters, at most `limit` of them."""
+    texts: list[str] = []
+    for element in elements:
+        text = " ".join("".join(element.itertext()).split())[:300]
+        if text and text not in texts:
+            texts.append(text)
+    return texts[:limit]
 
 
 def page_errors(html: str, limit: int = 5) -> list[str]:
@@ -518,34 +611,44 @@ def page_errors(html: str, limit: int = 5) -> list[str]:
     Every GitHub page ships hidden error markup, such as the ajax-error banner
     ("You can't perform that action at this time."), `js-flash-template`, and
     on the New GitHub App page `hidden` or `d-none` field notes. Reporting
-    those would blame the wrong cause, so anything inside a hidden element is
-    skipped. Flash banners (`flash-error`) are preferred; inline field errors
-    are returned only when there is no flash banner. Each text is truncated
-    to 300 characters.
+    those would blame the wrong cause, so anything a browser doesn't render
+    is skipped (see `visible_elements`). Flash banners (`flash-error`) are
+    preferred; inline field errors are returned only when there is no flash
+    banner. Each text is truncated to 300 characters.
+
+    Some pages show permanent notices with the same markup, so errors on a
+    page do not by themselves mean a submission was rejected (see also
+    `flash_errors`).
     """
-    doc = parse_page(html)
-    flash: list[str] = []
-    inline: list[str] = []
+    visible = list(visible_elements(parse_page(html)))
+    flash = [e for e in visible if "flash-error" in _classes(e)]
+    inline = [
+        e for e in visible
+        if "flash-error" not in _classes(e) and _classes(e) & {"error", "FormControl-inlineValidation"}
+    ]
+    return _visible_texts(flash, limit) or _visible_texts(inline, limit)
 
-    def walk(element, hidden: bool) -> None:
-        hidden = hidden or _is_hidden(element)
-        if not hidden:
-            classes = set((element.attrib.get("class") or "").split())
-            if "flash-error" in classes:
-                bucket = flash
-            elif classes & {"error", "FormControl-inlineValidation"}:
-                bucket = inline
-            else:
-                bucket = None
-            if bucket is not None:
-                text = " ".join("".join(element.itertext()).split())[:300]
-                if text and text not in bucket:
-                    bucket.append(text)
-        for child in element:
-            walk(child, hidden)
 
-    walk(doc, False)
-    return (flash or inline)[:limit]
+# GitHub's container for one-time ("flash") messages, which the page a
+# redirect points to shows once.
+_FLASH_CONTAINER_ID = "js-flash-container"
+
+
+def flash_errors(html: str, limit: int = 5) -> list[str]:
+    """The visible `flash-error` texts inside GitHub's flash container
+    (`#js-flash-container`), each truncated to 300 characters.
+
+    The container holds the one-time messages that the target of a redirect
+    shows, such as why GitHub refused a submission. Unlike `page_errors`,
+    this ignores errors elsewhere on the page, such as permanent notices,
+    and `flash-notice` or `flash-warn` messages. Hidden elements and the
+    container's `<template>` are skipped.
+    """
+    errors = []
+    for element in visible_elements(parse_page(html)):
+        if element.attrib.get("id") == _FLASH_CONTAINER_ID:
+            errors += [e for e in visible_elements(element) if "flash-error" in _classes(e)]
+    return _visible_texts(errors, limit)
 
 
 def response_summary(response: requests.Response) -> str:

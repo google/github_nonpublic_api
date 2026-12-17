@@ -1,0 +1,61 @@
+<!--
+  The general settings page of a private organization-owned GitHub App that
+  GitHub Enterprise Server 3.21 redirected a refused transfer to
+  (/organizations/<org>/settings/apps/<slug>): the refusal is in the flash
+  container, and the page's permanent "There was a problem..." notice (from
+  its private keys section) is outside it.
+  Sanitized and trimmed: only the flash container and the markup the tests
+  pin are kept; the host, user, organization, enterprise and app names are
+  replaced with github.example.com, test-user, test-org, Test Enterprise
+  (test-enterprise) and Test App (test-app), the enterprise ID with 0,
+  tokens with FIXTURE_TOKEN, and icon paths are removed.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GitHub App settings - test-app</title>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+    <div id="js-flash-container" class="flash-container" data-turbo-replace>
+<div class="flash flash-full flash-error  ">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      This GitHub App cannot be transferred.
+    </div>
+  </div>
+</div>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+  <div class="integration-key-list">
+    <p>
+      You need a private key to sign access token requests.
+      <a class="Link--inTextBlock" href="https://docs.github.com/enterprise-server@3.21/apps/building-github-apps/authentication-options-for-github-apps/#generating-a-private-key">Learn more about private keys</a>.
+    </p>
+    <div class="Box">
+        <div data-view-component="true" class="Box-row js-error-container flash flash-error flash-full">
+          <button class="flash-close js-error-dismiss" type="button"><svg aria-label="Reload keys" role="img" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-sync"></svg></button>
+          <span class="js-error-message">There was a problem...</span>
+</div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

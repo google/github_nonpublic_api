@@ -15,17 +15,15 @@
 """Unit tests for api.py."""
 
 import html
-import http
-import io
 import os
 from unittest import TestCase, mock
 from urllib.parse import parse_qsl, urljoin, urlparse
 
 import requests
-import urllib3
 
 from github_nonpublic_api import api
 from github_nonpublic_api import forms
+from tests.fakes import FakeGitHub
 
 GITHUB_FORM_HTML = os.path.join(os.path.dirname(__file__), 'github_form.html')
 NEW_ORG_FORM_HTML = os.path.join(
@@ -601,64 +599,6 @@ CONTINUE_SETUP_CALLBACK = 'http://127.0.0.1/callback?code=FIXTURE_CODE&state=tes
 # Text that must never appear in an exception message: messages carry visible
 # errors and a response summary, never the page body.
 BODY_MARKER = 'BODY-MARKER-NOT-IN-MESSAGES'
-
-
-class FakeGitHub:
-    """Answers the requests that any requests.Session sends, in place of
-    GitHub's web server.
-
-    It replaces `HTTPAdapter.send`, the transport under every session, with
-    unittest.mock, so nothing reaches the network while requests itself
-    still follows redirects and records the response history. Answers are
-    matched by method and by URL without its query string. A URL's answers
-    are given in the order they were added, the last one repeating; a
-    request with no answer raises `requests.ConnectionError`.
-    """
-
-    def __init__(self, test_case: TestCase):
-        self._answers = {}
-        # Every request sent, and the timeout it was sent with, in order.
-        self.requests = []
-        self.timeouts = []
-        patcher = mock.patch.object(requests.adapters.HTTPAdapter, 'send', autospec=True,
-                                    side_effect=self._send)
-        patcher.start()
-        test_case.addCleanup(patcher.stop)
-
-    def reset(self):
-        self._answers.clear()
-        self.requests.clear()
-        self.timeouts.clear()
-
-    def add(self, method, url, body='', status=200, headers=None):
-        """Answers `method` `url` with `status`, `headers` and `body`, or by
-        raising `body` if it is an exception, or the exception `body(request)`
-        returns if it is callable."""
-        self._answers.setdefault((method, url), []).append((body, status, headers or {}))
-
-    def get(self, url, **kwargs):
-        self.add('GET', url, **kwargs)
-
-    def post(self, url, **kwargs):
-        self.add('POST', url, **kwargs)
-
-    def _send(self, adapter, request, **kwargs):
-        self.requests.append(request)
-        self.timeouts.append(kwargs.get('timeout'))
-        answers = self._answers.get((request.method, request.url.split('?')[0]))
-        if not answers:
-            raise requests.ConnectionError(f'FakeGitHub has no answer for {request.method} '
-                                           f'{request.url}')
-        body, status, headers = answers.pop(0) if len(answers) > 1 else answers[0]
-        if isinstance(body, Exception):
-            raise body
-        if callable(body):
-            raise body(request)
-        headers = {'Content-Type': 'text/html; charset=utf-8', **headers}
-        raw = urllib3.HTTPResponse(body=io.BytesIO(body.encode()), headers=headers,
-                                   status=status, reason=http.HTTPStatus(status).phrase,
-                                   preload_content=False)
-        return adapter.build_response(request, raw)
 
 
 class TestCreateAppFromManifest(TestCase):

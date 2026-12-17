@@ -1,0 +1,67 @@
+<!--
+  The page GitHub Enterprise Server 3.21 answered a transfer of a private
+  organization-owned GitHub App to an enterprise with (the transfer POST's
+  302 Location), /enterprises/<enterprise>/settings/apps/transfers/<id>, as
+  the enterprise owner who submitted it. The settings sidebar is dropped.
+  Sanitized and trimmed: only the flash container and the markup the tests
+  pin are kept; the host, user, organization, enterprise and app names are
+  replaced with github.example.com, test-user, test-org, Test Enterprise
+  (test-enterprise) and Test App (test-app), the enterprise ID with 0,
+  tokens with FIXTURE_TOKEN, and icon paths are removed.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Transfer GitHub App</title>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+    <div id="js-flash-container" class="flash-container" data-turbo-replace>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+    <div class="business-content">
+      <div class="integrations-auth-header border-bottom clearfix text-left">
+    <img class="avatar tmp-mb-3 tmp-mr-3 float-left" src="/identicons/app/app/test-app" height="56" width="56" alt="" />
+    <p class="mb-1 mt-1">
+      Transfer <strong>Test App</strong>
+    </p>
+    <p class="integration-meta-head">
+      to your
+        enterprise
+        <img class="target-avatar avatar" src="https://avatars.github.example.com/b/0?s=40" width="20" height="20" alt="Test Enterprise" />
+        <strong class="color-fg-default">Test Enterprise</strong>
+    </p>
+  </div>
+  <dl class="form-group integrations-permissions-group settings-next">
+    <dt class="tmp-mb-3"><label>With these permissions:</label></dt>
+    <dd>
+      <ul class="">
+    <li class="integrations-permission"><svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-check color-fg-success mr-1"></svg>
+      <strong>Read</strong> access to metadata
+    </li>
+</ul>
+    </dd>
+  </dl>
+  <hr>
+  <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="" method="post" action="/enterprises/test-enterprise/settings/apps/transfers/1/accept"><input type="hidden" name="_method" value="put" autocomplete="off" /><input class="btn btn-danger float-left" type="submit" value="Complete transfer" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" /></form>
+  <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="" method="post" action="/enterprises/test-enterprise/settings/apps/transfers/1"><input type="hidden" name="_method" value="delete" autocomplete="off" /><input class="btn btn-invisible" type="submit" value="Cancel" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" /></form>
+    </div>
+  </div>
+</div>
+</main>
+</body>
+</html>
