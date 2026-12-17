@@ -213,6 +213,59 @@ class PageErrorsTest(unittest.TestCase):
         self.assertEqual(forms.page_errors(f'<p class="error">{long_text}</p>'), ['x' * 300])
 
 
+class PageHelpersTest(unittest.TestCase):
+
+    def test_visible_elements_skip_closed_details_and_display_none(self):
+        doc = forms.parse_page(
+            '<div id="shown">'
+            '<details id="closed"><summary id="summary">More</summary><p id="in-closed">x</p>'
+            '<summary id="second-summary">y</summary></details>'
+            '<details open id="open"><summary>More</summary><p id="in-open">x</p></details>'
+            '<p id="none" style="color: red; display : none">x</p>'
+            '<p id="none-important" style="DISPLAY:none !important;">x</p>'
+            '<p id="block" style="display: block">x</p>'
+            '<p id="not-display" style="--display: none-ish">x</p>'
+            '<div hidden><p id="in-hidden">x</p></div>'
+            '</div>')
+        ids = [e.attrib['id'] for e in forms.visible_elements(doc) if 'id' in e.attrib]
+        self.assertEqual(ids, ['shown', 'closed', 'summary', 'open', 'in-open', 'block',
+                               'not-display'])
+
+    def test_page_errors_skip_errors_a_browser_does_not_render(self):
+        html = ('<details><summary>Menu</summary><div class="flash flash-error">In menu</div>'
+                '</details><div style="display:none" class="flash flash-error">Styled</div>'
+                '<div class="flash flash-error">Shown</div>')
+        self.assertEqual(forms.page_errors(html), ['Shown'])
+
+    def test_same_origin_compares_scheme_and_host(self):
+        self.assertTrue(forms.same_origin('https://GitHub.Example.com/a', 'HTTPS://github.example.com'))
+        self.assertTrue(forms.same_origin('http://h/a', 'http://h/b?q'))
+        for other in ('http://github.example.com/a', 'https://github.example.com:8443/a',
+                      'https://other.example.com/a', '/relative'):
+            with self.subTest(other):
+                self.assertFalse(forms.same_origin(other, 'https://github.example.com'))
+
+    def test_same_origin_and_ascii_lower_do_not_fold_unicode(self):
+        # The Kelvin sign lowers to an ASCII "k" with str.lower().
+        self.assertEqual('\u212aube'.lower(), 'kube')
+        self.assertEqual(forms.ascii_lower('\u212aUBE'), '\u212aube')
+        self.assertFalse(forms.same_origin('https://\u212aube.example.com/', 'https://kube.example.com'))
+
+    def test_action_url_resolves_against_the_page(self):
+        doc = forms.parse_page('<form action="../x?a=1"></form><form></form><form action=""></form>')
+        self.assertEqual([forms.action_url(f, 'https://h/p/q') for f in doc.findall('.//form')],
+                         ['https://h/x?a=1', 'https://h/p/q', 'https://h/p/q'])
+
+    def test_enabled_controls_skip_disabled_ones(self):
+        doc = forms.parse_page(
+            '<form id="f"><input name="a"><input name="b" disabled>'
+            '<fieldset disabled><input name="c"><legend><input name="d"></legend></fieldset>'
+            '</form><input name="e" form="f">')
+        form = doc.find('.//form')
+        self.assertEqual([c.attrib['name'] for c in forms.enabled_controls(doc, form)],
+                         ['a', 'd', 'e'])
+
+
 class ResponseSummaryTest(unittest.TestCase):
 
     def test_with_redirects_and_title(self):
