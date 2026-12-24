@@ -1,0 +1,170 @@
+<!--
+  The general settings page of an enterprise-owned GitHub App after its
+  transfer from an organization completed, as GitHub Enterprise Server 3.21
+  rendered it at /enterprises/<enterprise>/settings/apps/<slug> (200, no
+  redirect). The app's name differs from its slug.
+  Sanitized and trimmed: only the route metadata, the flash container, the
+  settings navigation, the breadcrumb, the About section and the Basic
+  information form (a PUT to the app's enterprise path), trimmed to its
+  name, description and homepage fields and its buttons, are kept, and the
+  page's permanent "There was a problem..." notice (from its private keys
+  section) is removed; the host, user, enterprise and app names are
+  replaced with github.example.com, test-user, test-enterprise and Test App
+  (test-app), the app ID with 0, the client ID with Iv1.0000000000000000,
+  per-render IDs with zeros, tokens with FIXTURE_TOKEN, and icon paths are
+  removed.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GitHub App settings - test-app</title>
+  <meta name="route-pattern" content="/enterprises/:slug/settings/apps/:id(.:format)" data-turbo-transient>
+  <meta name="route-controller" content="businesses_integrations" data-turbo-transient>
+  <meta name="route-action" content="show" data-turbo-transient>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+    <div id="js-flash-container" class="flash-container" data-turbo-replace>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+  <div class="container-lg tmp-px-3">
+    <div class="gutter clearfix">
+      <div class="col-12 col-md-3 float-left tmp-my-3">
+<nav aria-label="GitHub App settings" data-view-component="true">
+  <nav-list>
+    <ul data-target="nav-list.topLevelList" data-view-component="true" class="ActionListWrap">
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem ActionListItem--navActive">
+    <a id="item-00000000-0000-0000-0000-000000000000" href="/enterprises/test-enterprise/settings/apps/test-app" aria-current="page" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-apps"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          General
+</span>
+</a>
+</li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000001" href="/enterprises/test-enterprise/settings/apps/test-app/permissions" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-lock"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          Permissions &amp; events
+</span>
+</a>
+</li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000002" href="/enterprises/test-enterprise/settings/apps/test-app/beta" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-sliders"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          Optional features
+</span>
+</a>
+</li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000003" href="/enterprises/test-enterprise/settings/apps/test-app/advanced" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-gear"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          Advanced
+</span>
+</a>
+</li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000004" href="/enterprises/test-enterprise/settings/apps/test-app/installations" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-download"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          Install App
+</span>
+</a>
+</li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000005" href="/enterprises/test-enterprise/settings/permissions/integrations/test-app/managers" data-view-component="true" class="ActionListContent ActionListContent--visual16">
+        <span class="ActionListItem-visual ActionListItem-visual--leading">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-people"></svg>
+        </span>
+        <span data-view-component="true" class="ActionListItem-label">
+          App managers
+</span>
+</a>
+</li>
+          <li role="presentation" aria-hidden="true" data-view-component="true" class="ActionList-sectionDivider"></li>
+<li data-item-id="" data-targets="nav-list.items" data-view-component="true" class="ActionListItem">
+    <a id="item-00000000-0000-0000-0000-000000000006" href="https://github.example.com/github-apps/test-app" data-view-component="true" class="ActionListContent">
+        <span data-view-component="true" class="ActionListItem-label">
+          Profile page
+</span>
+        <span class="ActionListItem-visual ActionListItem-visual--trailing">
+          <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-link-external"></svg>
+        </span>
+</a>
+</li>
+</ul>  </nav-list>
+</nav>
+      </div>
+      <div class="col-12 col-md-9 float-left">
+      <div class="container-lg clearfix d-flex flex-items-center">
+  <div class="col-12">
+      <nav aria-label="Breadcrumb" data-view-component="true" class="tmp-my-3">
+  <ol>
+      <li data-view-component="true" class="breadcrumb-item "><a target="_self" href="/enterprises/test-enterprise/settings" data-view-component="true" class="Link">Settings</a></li>
+      <li data-view-component="true" class="breadcrumb-item "><a target="_self" href="/enterprises/test-enterprise/settings/apps" data-view-component="true" class="Link">GitHub Apps</a></li>
+      <li data-view-component="true" class="breadcrumb-item  breadcrumb-item-selected"><a target="_self" aria-current="page" href="/enterprises/test-enterprise/settings/apps/test-app" data-view-component="true" class="Link">Test App</a></li>
+  </ol>
+</nav>    </div>
+</div>
+        <div class="tmp-mb-4">
+          <a name="oauth-credentials"></a>
+          <div data-view-component="true" class="Subhead">
+  <h2 data-view-component="true" class="Subhead-heading Subhead-heading--large f3">About</h2>
+</div>
+          <p><strong>Owned by:</strong> <a class="Link--inTextBlock" href="/enterprises/test-enterprise">@test-enterprise</a></p>
+          <p><strong>App ID:</strong> 0</p>
+          <p><strong>Client ID:</strong> Iv1.0000000000000000</p>
+        </div>
+        <div data-view-component="true" class="Subhead">
+  <h2 data-view-component="true" class="Subhead-heading Subhead-heading--large f3">Basic information</h2>
+</div>
+<!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="edit_integration" id="edit_integration_0" aria-label="GitHub App" action="/enterprises/test-enterprise/settings/apps/test-app" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />
+  <dl class="form-group required required"><dt class="input-label"><label required="required" for="integration_name">GitHub App name</label></dt><dd><input aria-describedby="description_000000000000" class="form-control wide" required="required" type="text" value="Test App" name="integration[name]" id="integration_name" /><p class="note" id="description_000000000000">The name of your GitHub App.</p></dd></dl>
+  <div class="form-group">
+  <div>
+    <div class="js-previewable-comment-form previewable-comment-form write-selected" data-preview-url="/enterprises/test-enterprise/settings/apps/preview_note?field=description">
+      <div class="m-0 write-content js-write-bucket">
+        <textarea id="integrator_description" placeholder="This is displayed to users of your GitHub App" class="form-control js-comment-field js-paste-markdown js-size-to-fit size-to-fit input-with-fullscreen-icon" aria-label="This is displayed to users of your GitHub App" maxlength="20480" name="integration[description]">
+</textarea>
+      </div>
+    </div>
+  </div>
+</div>
+  <dl class="form-group required required"><dt class="input-label"><label required="required" for="integration_url">Homepage URL</label></dt><dd><input aria-describedby="description_000000000001" value="https://example.com" required="required" class="form-control" type="text" name="integration[url]" id="integration_url" /><p class="note" id="description_000000000001">The full URL to your GitHub App’s website.</p></dd></dl>
+  <div class="clearfix">
+    <input type="submit" name="commit" value="Save changes" class="btn btn-primary js-integration-submit" data-github-text="Save changes" data-agentic-text="Create Agentic App" data-disable-with="Save changes" />
+    <a class="btn btn-invisible" href="/enterprises/test-enterprise/settings/apps">Cancel</a>
+  </div>
+</form>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

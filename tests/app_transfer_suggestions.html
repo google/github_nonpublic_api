@@ -1,0 +1,38 @@
+<!--
+  The fragment GitHub Enterprise Server 3.21 answers for
+  GET /organizations/<org>/settings/apps/<slug>/transfer_suggestions?q=<enterprise>
+  (Accept: text/fragment+html), as the transfer form's auto-complete requests
+  it: one entry, for an enterprise the organization belongs to.
+  Sanitized: the host and enterprise names are replaced with
+  github.example.com, Test Enterprise and test-enterprise, the enterprise ID
+  with 0, and icon paths are removed.
+-->
+    <div class="js-transfer-target-autocomplete-item" data-value="test-enterprise">
+      <div label="test-enterprise" role="option" data-autocomplete-value="test-enterprise" data-view-component="true" class="ActionListItem m-2">
+  <span class="ActionListContent">
+    <span data-view-component="true" class="ActionListItem-descriptionWrap ActionListItem-descriptionWrap--inline">
+      <span class="ActionListItem-label">
+        <img class="avatar" src="https://avatars.github.example.com/b/0?s=48" width="24" height="24" alt="Test Enterprise" />
+        <strong class="ml-2">test-enterprise</strong>
+</span>
+        <span class="ActionListItem-description">
+          Enterprise
+        </span>
+</span>  </span>
+</div>
+      <div class="js-transfer-selection-badge" hidden>
+        <div class="d-flex flex-items-center p-2 rounded-2 color-fg-accent color-bg-accent border color-border-accent">
+          <div class="col-1 mr-2 text-center">
+            <img class="avatar" src="https://avatars.github.example.com/b/0?s=56" width="28" height="28" alt="Test Enterprise" />
+          </div>
+          <div class="col-10">
+            <span data-transfer-to="Business/0" data-view-component="true" class="css-truncate css-truncate-overflow text-bold">test-enterprise</span>
+            <span class="color-fg-muted ml-1">Enterprise</span>
+          </div>
+          <button aria-label="Cancel transfer selection" type="button" data-view-component="true" class="js-cancel-transfer Button--link Button--medium Button mr-2">  <span class="Button-content">
+    <span class="Button-label"><svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg></span>
+  </span>
+</button>
+        </div>
+      </div>
+    </div>

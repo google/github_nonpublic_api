@@ -14,8 +14,9 @@
 
 """An API to do things that aren't in the official public GitHub REST API."""
 
-import os.path
 import functools
+import math
+import os.path
 from enum import Enum
 import re
 from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
@@ -27,17 +28,35 @@ from absl import logging
 from configobj import ConfigObj
 from typing import Optional
 
+from github_nonpublic_api import confirm_access
 from github_nonpublic_api import forms
+# Public exceptions, so that callers can handle every error an operation
+# raises with `from github_nonpublic_api import api`.
+from github_nonpublic_api.app_pages import AppNotFoundError as AppNotFoundError
+from github_nonpublic_api.app_pages import InvalidAppChangeError as InvalidAppChangeError
+from github_nonpublic_api.confirm_access import LoginChallengeError as LoginChallengeError
+from github_nonpublic_api.forms import FormError as FormError
+from github_nonpublic_api.forms import FormRejectedError as FormRejectedError
+from github_nonpublic_api.forms import OutcomeUnknownError as OutcomeUnknownError
+from github_nonpublic_api.forms import PageShapeError as PageShapeError
+from github_nonpublic_api.forms import VerificationError as VerificationError
+
+__all__ = [
+    "GITHUB_URL",
+    "Api",
+    "AppNotFoundError",
+    "FormError",
+    "FormRejectedError",
+    "InvalidAppChangeError",
+    "LoginChallengeError",
+    "OrganizationUsage",
+    "OutcomeUnknownError",
+    "PageShapeError",
+    "VerificationError",
+    "create_login_session",
+]
 
 GITHUB_URL = "https://github.com"
-
-
-class LoginChallengeError(forms.FormError, RuntimeError):
-    """Login did not complete: GitHub rejected the credentials or the
-    two-factor code, showed a captcha or device verification page, or asked
-    for a two-factor code that no callback can provide. Or GitHub answered a
-    request with its sign-in or sudo confirmation page instead of acting on
-    it."""
 
 
 # Names of form fields whose values are credentials: the sign-in password,
@@ -179,11 +198,7 @@ def _get_url_with_session(session, url: str):
     return response
 
 
-def _is_login_page(url: str) -> bool:
-    """True for GitHub's sign-in, failed sign-in, two-factor and device
-    verification pages (/login..., /session, /sessions/...)."""
-    path = urlparse(url).path.rstrip("/")
-    return path in ("/login", "/session") or path.startswith(("/login/", "/sessions/"))
+_is_login_page = confirm_access.is_login_url
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -610,27 +625,83 @@ class Api(object):
     def __init__(
         self,
         username: str,
-        password: str,
+        password: Optional[str],
         tfa_callback=None,
         session: Optional[requests.Session] = None,
         base_url: str = GITHUB_URL,
+        max_retries: int = forms.MAX_RETRIES,
+        max_delay: float = forms.MAX_DELAY_SECONDS,
     ):
         """Signs in, unless a session is given.
 
         `base_url` is the GitHub web root: "https://github.com" (the default)
         or a GitHub Enterprise Server URL such as "https://github.example.com".
 
+        `password` and `tfa_callback` are kept, in private attributes, also
+        when a session is given: operations that GitHub guards with its
+        confirm access (sudo) page answer it with them, and never sign in.
+        `password` may be None only when `session` is given (such an `Api`
+        uses `tfa_callback` if set, or raises `LoginChallengeError` on a
+        confirm access page).
+        `username` is used only to sign in; the confirm access page doesn't
+        ask for it, so it isn't kept.
+
+        `max_retries` and `max_delay` bound how often, and for at most how
+        many seconds each time before jitter, confirming access (and
+        operations that use it) retries a rate-limited or failed GET (see
+        `forms.request_with_retry`). Each wait adds a random 0.1 to 1 second,
+        so `max_delay=0` still waits up to a second per retry; `max_retries=0`
+        makes a rate-limited GET fail at once, without waiting. Other methods
+        use their own defaults. They never cause a POST to be resent.
+
         Raises:
             ValueError: `base_url` is not the absolute http(s) URL of a web
-                root.
+                root, `max_retries` is negative, `max_delay` is negative or
+                not finite, or `password` is None when `session` is not given.
         """
         self._base_url = _normalize_base_url(base_url)
-        self._session = session or create_login_session(
-            username=username,
-            password=password,
-            tfa_callback=tfa_callback,
-            session=session,
-            base_url=self._base_url,
+        if max_retries < 0 or not math.isfinite(max_delay) or max_delay < 0:
+            raise ValueError(
+                f"max_retries must not be negative and max_delay must be finite and non-negative, "
+                f"got {max_retries} and {max_delay}"
+            )
+        self._password = password
+        self._tfa_callback = tfa_callback
+        self._max_retries = max_retries
+        self._max_delay = max_delay
+        if session is not None:
+            self._session = session
+        else:
+            if password is None:
+                raise ValueError("password is required when session is not given")
+            self._session = create_login_session(
+                username=username,
+                password=password,
+                tfa_callback=tfa_callback,
+                session=None,
+                base_url=self._base_url,
+            )
+
+    def _access_confirmer(self, timeout: int) -> confirm_access.AccessConfirmer:
+        """A confirmer for one operation: it answers GitHub's confirm access
+        page in the response it is given once, with this `Api`'s
+        credentials, and raises `LoginChallengeError` if called again (see
+        `confirm_access.AccessConfirmer`).
+
+        Operations that GitHub may guard with that page, such as changes to
+        a GitHub App's settings, create one per call. An `Api` created with
+        an existing `session` and no `password` or `tfa_callback` can still
+        run operations that never hit the page; if it does hit one, the
+        confirmer raises `LoginChallengeError` and submits nothing.
+        """
+        return confirm_access.AccessConfirmer(
+            self._session,
+            self._base_url,
+            self._password,
+            self._tfa_callback,
+            timeout=timeout,
+            max_retries=self._max_retries,
+            max_delay=self._max_delay,
         )
 
     def request_usage(self, enterprise_name: str, days: int = 30) -> requests.Response:
