@@ -1,0 +1,64 @@
+<!--
+  The manifest confirmation page a GitHub Enterprise Server 3.21 rendered
+  (after a redirect to /settings/apps/manifest) for a manifest posted to
+  /organizations/<org>/settings/apps/new of an organization that does not
+  exist: the form offers to create the app for the signed-in user,
+  test-user, instead, and a flash notice says the user doesn't have
+  permission to create apps for the organization.
+  Sanitized and trimmed: only a minimal head, the flash container and the
+  main element are kept; the user, organization and app names are replaced
+  with test-user, test-org and test-app, tokens with FIXTURE_* placeholders,
+  and element IDs with zeros.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Create GitHub App</title>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+<div id="js-flash-container" class="flash-container" data-turbo-replace>
+<div class="flash flash-full flash-notice  ">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      You don&#39;t have permission to create apps for test-org. Please confirm you have appropriate permissions for this account and have entered the name correctly. You may still create this app for your own account.
+    </div>
+  </div>
+</div>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+<div class="container-lg tmp-px-3 tmp-py-6 tmp-pb-md-10">
+    <div class="gutter clearfix">
+      <div class="col-6 mx-auto">
+        <div data-view-component="true" class="Subhead">
+  <h2 data-view-component="true" class="Subhead-heading Subhead-heading--large">Create GitHub App</h2>
+</div>        <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="new_integration_manifest" id="new_integration_manifest" action="/settings/apps" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />
+          <dl class="form-group"><dt class="input-label"><label for="integration_manifest_name">GitHub App name</label></dt><dd><input aria-describedby="description_000000000000" class="form-control width-full" type="text" value="test-app" name="integration_manifest[name]" id="integration_manifest_name" /><p class="note" id="description_000000000000">Don&#39;t worry, you can always change this later.</p></dd></dl>
+          <input autocomplete="off" type="hidden" value="{&quot;name&quot;: &quot;test-app&quot;, &quot;url&quot;: &quot;https://example.com&quot;, &quot;public&quot;: false, &quot;redirect_url&quot;: &quot;http://127.0.0.1/callback&quot;}" name="integration_manifest[data]" id="integration_manifest_data" />
+          <input autocomplete="off" value="test-user" type="hidden" name="integration_manifest[owner_login]" id="integration_manifest_owner_login" />
+          <input autocomplete="off" value="FIXTURE_MANIFEST_TOKEN" type="hidden" name="integration_manifest[manifest_token]" id="integration_manifest_manifest_token" />
+            <input autocomplete="off" value="test_state" type="hidden" name="integration_manifest[state]" id="integration_manifest_state" />
+          <input type="submit" name="commit" value="Create GitHub App for test-user" class="btn btn-primary btn-block" data-disable-with="Create GitHub App for test-user" />
+</form>      </div>
+    </div>
+  </div>
+      </main>
+</body>
+</html>
