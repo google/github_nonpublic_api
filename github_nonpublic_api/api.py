@@ -27,17 +27,31 @@ from absl import logging
 from configobj import ConfigObj
 from typing import Optional
 
+from github_nonpublic_api import confirm_access
 from github_nonpublic_api import forms
+# Public exceptions, so that callers can handle every error an operation
+# raises with `from github_nonpublic_api import api`.
+from github_nonpublic_api.confirm_access import LoginChallengeError as LoginChallengeError
+from github_nonpublic_api.forms import FormError as FormError
+from github_nonpublic_api.forms import FormRejectedError as FormRejectedError
+from github_nonpublic_api.forms import OutcomeUnknownError as OutcomeUnknownError
+from github_nonpublic_api.forms import PageShapeError as PageShapeError
+from github_nonpublic_api.forms import VerificationError as VerificationError
+
+__all__ = [
+    "GITHUB_URL",
+    "Api",
+    "FormError",
+    "FormRejectedError",
+    "LoginChallengeError",
+    "OrganizationUsage",
+    "OutcomeUnknownError",
+    "PageShapeError",
+    "VerificationError",
+    "create_login_session",
+]
 
 GITHUB_URL = "https://github.com"
-
-
-class LoginChallengeError(forms.FormError, RuntimeError):
-    """Login did not complete: GitHub rejected the credentials or the
-    two-factor code, showed a captcha or device verification page, or asked
-    for a two-factor code that no callback can provide. Or GitHub answered a
-    request with its sign-in or sudo confirmation page instead of acting on
-    it."""
 
 
 # Names of form fields whose values are credentials: the sign-in password,
@@ -179,11 +193,7 @@ def _get_url_with_session(session, url: str):
     return response
 
 
-def _is_login_page(url: str) -> bool:
-    """True for GitHub's sign-in, failed sign-in, two-factor and device
-    verification pages (/login..., /session, /sessions/...)."""
-    path = urlparse(url).path.rstrip("/")
-    return path in ("/login", "/session") or path.startswith(("/login/", "/sessions/"))
+_is_login_page = confirm_access.is_login_url
 
 
 def _normalize_base_url(base_url: str) -> str:
