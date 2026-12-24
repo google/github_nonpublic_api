@@ -1,0 +1,189 @@
+<!--
+  GitHub's confirm access ("sudo mode") page, as GitHub Enterprise Server 3.21
+  rendered it in place of acting on a guarded POST: the answer (HTTP 200 at
+  /organizations/<org>/settings/apps/<slug>/transfer, no redirect) to an
+  organization-owned GitHub App's transfer form (_method=put, transfer_to),
+  submitted by a session that had been idle for three hours. The account has a
+  password and an authenticator app. Unlike the page GitHub renders for a GET
+  (confirm_access.html), its three forms post back to the transfer action
+  itself, not to /sessions/sudo, and carry the POST's fields (_method, id,
+  organization_id, transfer_to) as hidden inputs, without sudo_return_to:
+  submitting one would send the transfer again, with the credential. The forms
+  are the authenticator app form (shown), a password form hidden for page
+  script to reveal, and the same password form in a noscript element.
+  Sanitized and trimmed: only the title, the route metadata and the page's
+  <main> are kept (the site header and footer, scripts and styles are
+  removed); the host, user, organization and app names are
+  replaced with github.example.com, test-user, test-org and test-app, the user
+  ID and the enterprise's Business ID with 0, tokens with FIXTURE_TOKEN and
+  FIXTURE_CSRF, and icon paths are removed.
+-->
+<!DOCTYPE html>
+<html lang="en" class="html-auth">
+<head>
+  <meta charset="utf-8">
+  <title>Confirm access</title>
+  <meta name="route-pattern" content="/organizations/:organization_id/settings/apps/:id/transfer(.:format)" data-turbo-transient>
+  <meta name="route-controller" content="orgs_integrations" data-turbo-transient>
+  <meta name="route-action" content="transfer" data-turbo-transient>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body class="logged-in enterprise env-production page-responsive session-authentication colorblind-themes-v1">
+  <div class="application-main ">
+      <main>
+
+<div id="sudo" class="auth-form tmp-px-3">
+  <div class="auth-form-header p-0">
+    <h1>Confirm access</h1>
+  </div>
+
+  <div id="js-flash-container" class="flash-container" data-turbo-replace>
+
+  <template class="js-flash-template">
+
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+
+      <div>{{ message }}</div>
+
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+
+  <div class="Box tmp-mb-3">
+  <div class="Box-row d-flex flex-items-center">
+    <div class="tmp-mr-3">
+      <img src="https://avatars.github.example.com/u/0?s=64" alt="@test-user" size="32" height="32" width="32" data-view-component="true" class="avatar circle" />
+    </div>
+    <div class="Truncate flex-column">
+      <p class="m-0">
+        Signed in as
+        <span class="m-0 Truncate-text"><strong>@test-user</strong></span>
+      </p>
+    </div>
+  </div>
+</div>
+
+<sudo-credential-options
+  initial-state="app"
+  webauthn-available="false"
+  github-mobile-available="false"
+  github-mobile-prompt-url="/sessions/sudo/mobile"
+  github-mobile-generic-error-message="There was an error requesting GitHub Mobile authentication."
+  totp-app-available="true"
+  totp-email-available="false"
+  totp-email-initiate-url="/sessions/sudo/email"
+  generic-error-message="An unexpected error occurred."
+>
+
+  <input type="hidden" value="FIXTURE_CSRF" data-csrf="FIXTURE_CSRF" id="sudo-credential-options-github-mobile-csrf" />
+  <input type="hidden" value="FIXTURE_CSRF" data-csrf="FIXTURE_CSRF" id="sudo-credential-options-totp-email-csrf" />
+
+  <div data-target="sudo-credential-options.flashErrorMessageContainer" hidden="hidden" data-view-component="true" class="flash flash-error mt-2">
+
+    <span class="js-sudo-error" data-target="sudo-credential-options.flashErrorMessageText"></span>
+
+</div>
+
+    <div data-target="sudo-credential-options.totpAppContainer" >
+  <!-- '"` --><!-- </textarea></xmp> --></option></form><form class="" data-turbo="false" action="/organizations/test-org/settings/apps/test-app/transfer" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />    <input type="hidden" name="id" id="id" value="test-app" autocomplete="off" class="form-control" />
+<input type="hidden" name="organization_id" id="organization_id" value="test-org" autocomplete="off" class="form-control" />
+<input type="hidden" name="transfer_to" id="transfer_to" value="Business/0" autocomplete="off" class="form-control" />
+
+  <div class="width-full" >
+
+<div class="flash flash-error flash-full" hidden></div>
+<label class="sr-only" for="app_totp">Enter the verification code</label>
+<input type="text" name="sudo_app_otp" id="app_totp" value="" aria-labelledby="session-otp-input-label" aria-describedby="session-otp-input-description" autocomplete="off" autofocus="autofocus" class="form-control width-full mb-2 js-verification-code-input-auto-submit input-code-verification-2fa app_totp" inputmode="numeric" pattern="([0-9]{6})|([0-9a-fA-F]{5}-?[0-9a-fA-F]{5})" placeholder="XXXXXX" />
+
+  <button data-disable-with="Verifying…" type="submit" data-view-component="true" class="btn-primary btn btn-block">    Verify
+</button>
+
+  </div>
+
+</form></div>
+
+<div data-target="sudo-credential-options.passwordContainer" hidden>
+  <!-- '"` --><!-- </textarea></xmp> --></option></form><form class="" data-turbo="false" action="/organizations/test-org/settings/apps/test-app/transfer" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />    <input type="hidden" name="id" id="id" value="test-app" autocomplete="off" class="form-control" />
+<input type="hidden" name="organization_id" id="organization_id" value="test-org" autocomplete="off" class="form-control" />
+<input type="hidden" name="transfer_to" id="transfer_to" value="Business/0" autocomplete="off" class="form-control" />
+    <input type="hidden" name="credential_type" value="password">
+    <div data-view-component="true" class="Box tmp-mt-3 color-bg-subtle">
+
+  <div data-view-component="true" class="Box-body mt-0">
+        <div class="flash flash-error js-sudo-error flash-full" hidden></div>
+
+        <label for="sudo_password">Password</label>
+        <input type="password" name="sudo_password" id="sudo_password" class="form-control form-control input-block js-sudo-password mb-1" data-target="sudo-credential-options.passwordField" autocomplete="current-password" autofocus="autofocus" />
+
+          <a class="label-link" href="/password_reset">Forgot password?</a>
+          <button type="submit" data-view-component="true" class="tmp-mt-5 btn-primary btn btn-block">    Confirm
+</button>
+</div>
+
+</div></form></div>
+
+    <noscript>
+
+<div data-target="sudo-credential-options.passwordContainer" >
+  <!-- '"` --><!-- </textarea></xmp> --></option></form><form class="" data-turbo="false" action="/organizations/test-org/settings/apps/test-app/transfer" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="put" autocomplete="off" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />    <input type="hidden" name="id" id="id" value="test-app" autocomplete="off" class="form-control" />
+<input type="hidden" name="organization_id" id="organization_id" value="test-org" autocomplete="off" class="form-control" />
+<input type="hidden" name="transfer_to" id="transfer_to" value="Business/0" autocomplete="off" class="form-control" />
+    <input type="hidden" name="credential_type" value="password">
+    <div data-view-component="true" class="Box tmp-mt-3 color-bg-subtle">
+
+  <div data-view-component="true" class="Box-body mt-0">
+        <div class="flash flash-error js-sudo-error flash-full" hidden></div>
+
+        <label for="sudo_password">Password</label>
+        <input type="password" name="sudo_password" id="sudo_password" class="form-control form-control input-block js-sudo-password mb-1" data-target="sudo-credential-options.passwordField" autocomplete="current-password" autofocus="autofocus" />
+
+          <a class="label-link" href="/password_reset">Forgot password?</a>
+          <button type="submit" data-view-component="true" class="tmp-mt-5 btn-primary btn btn-block">    Confirm
+</button>
+</div>
+
+</div></form></div>
+
+    </noscript>
+
+    <div data-view-component="true" class="Box tmp-mt-3">
+
+  <div data-view-component="true" class="Box-body p-3">
+        <h2 id="problems-options" class="h5 mb-2">Having problems?</h2>
+        <ul class="tmp-ml-3" aria-labelledby="problems-options">
+
+            <li data-target="sudo-credential-options.totpAppNav" hidden>
+                <button data-action="click:sudo-credential-options#showTotpApp" type="button" data-view-component="true" class="btn-link">    Use your authenticator app
+</button>
+            </li>
+
+            <li data-target="sudo-credential-options.passwordNav" >
+                <button data-action="click:sudo-credential-options#showPassword" type="button" data-view-component="true" class="btn-link">    Use your password
+</button>
+            </li>
+        </ul>
+</div>
+
+</div></sudo-credential-options>
+
+  <p class="note tmp-px-3 tmp-my-3 text-center">
+    <strong>Tip:</strong>
+      You are entering
+      <a class="Link--inTextBlock" href='https://docs.github.com/enterprise-server@3.21/articles/sudo-mode'>sudo mode</a>.
+      After you've performed a sudo-protected action, you'll only be asked to re-authenticate again after a few hours of inactivity.
+  </p>
+
+</div>
+
+      </main>
+  </div>
+</body>
+</html>
