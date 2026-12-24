@@ -412,6 +412,30 @@ class PathMatchingTest(TestCase):
         self.assertFalse(app_pages.same_path('/a/\u212a', '/a/k'))  # Kelvin sign.
         self.assertFalse(app_pages.same_path('/\u017fx', '/sx'))  # Long s.
 
+    def test_transfer_links_are_distinct_same_origin_paths(self):
+        doc = forms.parse_page(
+            '<a href="/enterprises/test-enterprise/settings/apps/transfers/1">a</a>'
+            '<a href="/Enterprises/Test-Enterprise/settings/apps/transfers/1/">b</a>'
+            '<a href="https://other.example.com/enterprises/x/settings/apps/transfers/2">c</a>'
+            '<a href="http://github.example.com/enterprises/x/settings/apps/transfers/3">c</a>'
+            '<a href="/enterprises/test-enterprise/settings/apps/transfers/1/accept">d</a>'
+            '<a href="/enterprises/test-enterprise/settings/apps">e</a>'
+            '<a href="/enterprises/x/settings/apps/tran\u017ffers/4">f</a>')
+        self.assertEqual(app_pages.transfer_links(doc, PAGE),
+                         ['/enterprises/test-enterprise/settings/apps/transfers/1'])
+
+    def test_enterprise_transfer_path_pattern(self):
+        pattern = app_pages.enterprise_transfer_path_pattern('test.enterprise')
+        self.assertTrue(pattern.fullmatch('/Enterprises/TEST.ENTERPRISE/settings/apps/transfers/12'))
+        self.assertFalse(pattern.fullmatch('/enterprises/testxenterprise/settings/apps/transfers/12'))
+        self.assertFalse(pattern.fullmatch('/enterprises/test.enterprise/settings/apps/transfers/x'))
+        self.assertFalse(pattern.fullmatch('/organizations/test.enterprise/settings/apps/transfers/1'))
+        # Only ASCII letters match ignoring case: not the long s or the Kelvin
+        # sign, which re.I alone would match.
+        self.assertFalse(pattern.fullmatch('/enterprises/te\u017ft.enterprise/settings/apps/transfers/1'))
+        kube = app_pages.enterprise_transfer_path_pattern('kube')
+        self.assertFalse(kube.fullmatch('/enterprises/\u212aube/settings/apps/transfers/1'))
+
     def test_api_reexports_all_public_exceptions(self):
         self.assertIs(api.FormError, forms.FormError)
         self.assertIs(api.PageShapeError, forms.PageShapeError)

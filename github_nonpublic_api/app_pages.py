@@ -88,6 +88,20 @@ def enterprise_app_path(enterprise_slug: str, app_slug: str) -> str:
     return f"/enterprises/{enterprise_slug}/settings/apps/{app_slug}"
 
 
+# A transfer page's path, for any owner. re.ASCII: without it, re.I also
+# matches non-ASCII letters such as the long s and the Kelvin sign.
+_TRANSFER_PATH_TAIL = re.compile(r"/settings/apps/transfers/[0-9]+$", re.I | re.ASCII)
+
+
+def enterprise_transfer_path_pattern(enterprise_slug: str):
+    """Matches the path of a transfer page for a transfer to
+    `enterprise_slug`, ignoring ASCII case."""
+    return re.compile(
+        rf"^/enterprises/{re.escape(enterprise_slug)}/settings/apps/transfers/[0-9]+$",
+        re.I | re.ASCII,
+    )
+
+
 # Characters that would change the structure of a URL path built from an
 # account name or slug, which GitHub never uses in them.
 _NOT_IN_PATH_SEGMENT = re.compile(r"[/\\?#%\s\x00-\x1f\x7f]")
@@ -126,6 +140,25 @@ def forms_with_action(doc, page_url: str, path: str, method: str) -> list:
         if methods == [forms.ascii_lower(method)]:
             found.append(form)
     return found
+
+
+def transfer_links(doc, page_url: str) -> list:
+    """The distinct paths (ignoring ASCII case) of the links in `doc` to a
+    transfer page on `page_url`'s origin, as rendered."""
+    paths: list[str] = []
+    for link in doc.iter("a"):
+        href = link.attrib.get("href")
+        if not href:
+            continue
+        url = urljoin(page_url, href)
+        path = urlparse(url).path.rstrip("/")
+        if (
+            forms.same_origin(url, page_url)
+            and _TRANSFER_PATH_TAIL.search(path)
+            and not any(same_path(path, p) for p in paths)
+        ):
+            paths.append(path)
+    return paths
 
 
 def page_shape_error(message: str, response: requests.Response) -> forms.PageShapeError:
