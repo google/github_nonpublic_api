@@ -26,6 +26,7 @@ from tests.test_confirm_access import CONFIRM_ACCESS_HTML, CONFIRM_ACCESS_POST_H
 
 BASE = 'https://github.example.com'
 PAGE = BASE + '/organizations/test-org/settings/apps/test-app/advanced'
+FORM = BASE + '/organizations/test-org/settings/apps/test-app/transfer'
 SUDO = BASE + '/sessions/sudo'
 BODY_MARKER = 'BODY-MARKER-NOT-IN-MESSAGES'
 
@@ -427,3 +428,339 @@ class PathMatchingTest(TestCase):
         for exc in (api.AppNotFoundError, api.InvalidAppChangeError, api.VerificationError,
                     api.LoginChallengeError):
             self.assertTrue(issubclass(exc, api.FormError))
+
+
+class SubmitAndVerifyTest(_Base):
+
+    def setUp(self):
+        super().setUp()
+        self.verify = mock.Mock(return_value=(False, 'ownership organization'))
+
+    def _submit(self, baseline=()):
+        return app_pages.submit_and_verify(
+            self.session, FORM, [('a', 'b')], timeout=5, confirm_access=self.confirm,
+            baseline_errors=list(baseline), verify=self.verify, what='the change')
+
+    def _posts(self):
+        return [r for r in self.github.requests if r.method == 'POST' and r.url == FORM]
+
+    def test_submit_and_verify_success_ignores_visible_errors(self):
+        self.github.post(FORM, body='<div class="flash flash-error">There was a problem...</div>')
+        self.verify.return_value = (True, 'ownership enterprise')
+        self.assertEqual(self._submit(), 'ownership enterprise')
+        self.verify.assert_called_once_with()
+        self.assertEqual(self.github.requests[0].body, 'a=b')
+
+    def test_submit_and_verify_new_visible_errors_raise_form_rejected(self):
+        self.github.post(FORM, status=422, body=(
+            f'<p>{BODY_MARKER}</p><div class="flash flash-error">Notice</div>'
+            '<div class="flash flash-error">Name is invalid</div>'))
+        with self.assertRaises(forms.FormRejectedError) as ctx:
+            self._submit(baseline=['Notice'])
+        self.assertEqual(ctx.exception.errors, ['Name is invalid'])
+        self.assertNotIn(BODY_MARKER, str(ctx.exception))
+        self.assertEqual(ctx.exception.body_excerpt, '')
+
+    def test_submit_and_verify_baseline_errors_alone_raise_verification_error(self):
+        self.github.post(FORM, body='<div class="flash flash-error">Notice</div>')
+        with self.assertRaisesRegex(forms.VerificationError, 'ownership organization'):
+            self._submit(baseline=['Notice'])
+
+    def test_submit_and_verify_redirect_without_errors_raises_verification_error(self):
+        self.github.post(FORM, status=302, headers={'Location': PAGE})
+        with self.assertRaisesRegex(forms.VerificationError, 'ownership organization'):
+            self._submit()
+        self.verify.assert_called_once_with()
+        self.assertEqual(len(self.github.requests), 1)  # The redirect isn't followed.
+
+    def test_submit_and_verify_4xx_without_errors_raises_page_shape_with_excerpt(self):
+        self.github.post(FORM, status=422, body=f'<p>{BODY_MARKER}</p>')
+        with self.assertRaisesRegex(forms.PageShapeError, 'client error') as ctx:
+            self._submit()
+        self.assertIn(BODY_MARKER, ctx.exception.body_excerpt)
+        self.assertNotIn(BODY_MARKER, str(ctx.exception))
+
+    def test_submit_and_verify_redirect_to_sign_in_raises_outcome_unknown(self):
+        # GitHub isn't expected to act on a POST it redirects to the sign-in
+        # page, but nothing confirms that: the outcome is unknown, and the
+        # sign-in page is the cause.
+        self.github.post(FORM, status=302, headers={'Location': '/login?return_to=x'})
+        with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                    'sign-in page.*whether the POST took effect is unknown') as ctx:
+            self._submit()
+        self.assertNotIsInstance(ctx.exception, api.LoginChallengeError)
+        self.assertIs(type(ctx.exception.__cause__), api.LoginChallengeError)
+        self.assertIn('sign-in page', str(ctx.exception.__cause__))
+        self.assertIn('HTTP 302', ctx.exception.summary)
+        self.verify.assert_not_called()
+        self.assertEqual(len(self.github.requests), 1)
+
+    def test_check_post_answer_non_3xx_login_page_raises_outcome_unknown(self):
+        login_url = BASE + '/login'
+        self.github.post(login_url, status=200, body='<title>Sign in</title>')
+        response = self.session.post(login_url, data={}, allow_redirects=False, timeout=5)
+        with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                    'answered with.*sign-in page.*unknown') as ctx:
+            app_pages.check_post_answer(response, FORM, self.confirm)
+        self.assertIs(type(ctx.exception.__cause__), api.LoginChallengeError)
+        self.assertIn('answered with', str(ctx.exception.__cause__))
+
+    def test_submit_and_verify_sign_in_path_on_another_origin_lets_the_read_decide(self):
+        for login in ('https://other.example.com/login', 'http://github.example.com/login'):
+            with self.subTest(login):
+                self.github.reset()
+                self.verify.reset_mock()
+                self.github.post(FORM, status=302, headers={'Location': login})
+                with self.assertRaises(forms.VerificationError):
+                    self._submit()
+                self.verify.assert_called_once_with()
+
+    def test_submit_and_verify_redirect_body_errors_do_not_count(self):
+        # A redirect's own body isn't shown; only its target's errors count.
+        self.github.post(FORM, status=302, headers={'Location': PAGE},
+                         body='<div class="flash flash-error">In the redirect body</div>')
+        with self.assertRaises(forms.VerificationError):
+            self._submit()
+
+    def test_submit_and_verify_vanished_app_after_post_is_outcome_unknown(self):
+        self.github.post(FORM, status=422, body='<title>Unprocessable</title>')
+        self.verify.side_effect = app_pages.AppNotFoundError('both 404')
+        with self.assertRaisesRegex(forms.OutcomeUnknownError, 'found no app.*unknown') as ctx:
+            self._submit()
+        self.assertNotIn('unchanged', str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, app_pages.AppNotFoundError)
+
+    def test_submit_and_verify_invalid_change_after_post_says_it_may_have_taken_effect(self):
+        self.github.post(FORM, status=302, headers={'Location': PAGE})
+        self.verify.side_effect = app_pages.InvalidAppChangeError('pending to another account')
+        with self.assertRaisesRegex(app_pages.InvalidAppChangeError,
+                                    'may have taken effect.*pending to another account') as ctx:
+            self._submit()
+        self.assertNotIn('unchanged', str(ctx.exception))
+
+    def test_submit_and_verify_unconfirmed_access_after_post_is_outcome_unknown(self):
+        self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+        self.github.get(SUDO, body=self.sudo_page)
+        self.github.post(SUDO, status=302, headers={'Location': '/sessions/sudo'})
+        with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                    "confirm access page, and access couldn't be confirmed, so "
+                                    'whether the POST took effect is unknown') as ctx:
+            self._submit()
+        # The confirmer's own error, unwrapped.
+        cause = ctx.exception.__cause__
+        self.assertIs(type(cause), api.LoginChallengeError)
+        self.assertRegex(str(cause), '^GitHub did not accept the access confirmation')
+        self.assertEqual(ctx.exception.summary, cause.summary)
+        self.verify.assert_not_called()
+        self.assertEqual(self._sent(), [('POST', FORM), ('GET', SUDO), ('POST', SUDO)])
+
+    def test_submit_and_verify_second_confirmation_after_post_is_outcome_unknown(self):
+        # The confirmer was already used in this call: its LoginChallengeError
+        # is the cause, and nothing is sent.
+        self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+        self.confirm.used = True
+        with self.assertRaisesRegex(forms.OutcomeUnknownError, 'unknown') as ctx:
+            self._submit()
+        self.assertIs(type(ctx.exception.__cause__), api.LoginChallengeError)
+        self.assertIn('again in the same call', str(ctx.exception.__cause__))
+        self.verify.assert_not_called()
+        self.assertEqual(self._sent(), [('POST', FORM)])
+
+    def test_submit_and_verify_confirmation_answered_307_and_308_is_outcome_unknown(self):
+        for status in (307, 308):
+            with self.subTest(status=status):
+                self.github.reset()
+                self.verify.reset_mock()
+                self.confirm = self.gh._access_confirmer(timeout=5)
+                self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+                self.github.get(SUDO, body=self.sudo_page)
+                self.github.post(SUDO, status=status, headers={'Location': FORM})
+                with self.assertRaisesRegex(forms.OutcomeUnknownError, 'sent again') as ctx:
+                    self._submit()
+                self.assertIs(type(ctx.exception.__cause__), api.LoginChallengeError)
+                self.assertIn(f'HTTP {status}', ctx.exception.summary)
+                self.verify.assert_not_called()
+                self.assertEqual(self._sent(), [('POST', FORM), ('GET', SUDO), ('POST', SUDO)])
+
+    def test_submit_and_verify_confirm_access_answer_confirms_and_signals_restart_without_resend(self):
+        self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+        self._add_sudo()
+        with self.assertRaises(app_pages.RestartFromStateRead) as ctx:
+            self._submit()
+        self.assertIn('HTTP 302', ctx.exception.summary)
+        self.assertIs(ctx.exception.access_confirmed, True)
+        self.assertTrue(self.confirm.used)
+        self.verify.assert_not_called()
+        self.assertEqual(self._sent(), [('POST', FORM), ('GET', SUDO), ('POST', SUDO)])
+
+    def test_submit_and_verify_in_place_200_confirm_access_confirms_and_signals_restart(self):
+        self.github.post(FORM, status=200, body=self.sudo_page)
+        self.github.post(SUDO, status=302, headers={'Location': PAGE})
+        with self.assertRaises(app_pages.RestartFromStateRead) as ctx:
+            self._submit()
+        self.assertIn('HTTP 200', ctx.exception.summary)
+        self.assertIs(ctx.exception.access_confirmed, True)
+        self.assertTrue(self.confirm.used)
+        self.verify.assert_not_called()
+        self.assertEqual(self._sent(), [('POST', FORM), ('POST', SUDO)])
+
+    def test_classify_post_answer_redirect_uses_extra_errors(self):
+        self.github.post(FORM, status=302, headers={'Location': PAGE})
+        response = self.session.post(FORM, data={}, allow_redirects=False, timeout=5)
+        with self.assertRaises(forms.FormRejectedError) as ctx:
+            app_pages.classify_post_answer(
+                response, [], self.verify, 'the change',
+                extra_errors=['This GitHub App cannot be transferred.'])
+        self.assertEqual(ctx.exception.errors, ['This GitHub App cannot be transferred.'])
+        self.assertEqual(ctx.exception.body_excerpt, '')
+
+    def test_submit_and_verify_page_posting_back_signals_restart_without_answering_it(self):
+        # GitHub renders its confirm access page in place of the POST, with
+        # forms that post back to FORM with the POST's fields. Neither the
+        # page nor the POST is sent again, the confirmer isn't called, and
+        # the state isn't read: the operation starts again from its state
+        # read, whose GET gets the page that the confirmer answers.
+        confirm = mock.Mock(side_effect=AssertionError('the page was passed to the confirmer'))
+        for status in (200, 403):
+            with self.subTest(status=status):
+                self.github.reset()
+                self.verify.reset_mock()
+                self.github.post(FORM, status=status, body=self.resubmitting_page)
+                with self.assertRaises(app_pages.RestartFromStateRead) as ctx:
+                    app_pages.submit_and_verify(
+                        self.session, FORM, [('a', 'b')], timeout=5, confirm_access=confirm,
+                        baseline_errors=[], verify=self.verify, what='the change')
+                self.assertIs(ctx.exception.access_confirmed, False)
+                self.assertTrue(ctx.exception.summary.startswith(f'HTTP {status} at {FORM}'),
+                                ctx.exception.summary)
+                confirm.assert_not_called()
+                self.verify.assert_not_called()
+                self.assertEqual(self._sent(), [('POST', FORM)])
+
+    def test_submit_and_verify_page_posting_back_elsewhere_is_classified(self):
+        # The same page answering a POST to another URL doesn't post back to
+        # it, and isn't the page that posts to /sessions/sudo either: the
+        # verification read decides, and nothing is answered.
+        other = BASE + '/organizations/test-org/settings/apps/test-app/public'
+        self.github.post(other, body=self.resubmitting_page)
+        with self.assertRaises(forms.VerificationError):
+            app_pages.submit_and_verify(
+                self.session, other, [('a', 'b')], timeout=5, confirm_access=self.confirm,
+                baseline_errors=[], verify=self.verify, what='the change')
+        self.assertFalse(self.confirm.used)
+        self.assertEqual(self._sent(), [('POST', other)])
+
+    def test_submit_and_verify_failed_confirmation_after_post_raises_outcome_unknown(self):
+        # GitHub answered the POST with its confirm access page, so the
+        # confirmer's own requests error leaves the POST's outcome unknown;
+        # neither POST is resent and the state isn't read.
+        for answer, cause in ((dict(body=requests.ReadTimeout('read timed out')),
+                               requests.ReadTimeout),
+                              (dict(body=requests.ConnectionError('reset')),
+                               requests.ConnectionError),
+                              (dict(status=502), requests.HTTPError)):
+            with self.subTest(cause.__name__):
+                self.github.reset()
+                self.verify.reset_mock()
+                self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+                self.github.get(SUDO, body=self.sudo_page)
+                self.github.post(SUDO, **answer)
+                self.confirm = self.gh._access_confirmer(timeout=5)
+                with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                            'confirm access page.*unknown') as ctx:
+                    self._submit()
+                self.assertIs(type(ctx.exception.__cause__), cause)
+                self.assertIn('HTTP 302', ctx.exception.summary)
+                self.verify.assert_not_called()
+                self.assertEqual(self._sent(), [('POST', FORM), ('GET', SUDO), ('POST', SUDO)])
+
+    def test_submit_and_verify_rate_limited_confirmation_after_post_raises_outcome_unknown(self):
+        # As for a rate-limited read after a POST: the state read that would
+        # decide doesn't happen, so the outcome is unknown; the cause is the
+        # rate limit.
+        for status, headers in ((429, {}), (403, {'Retry-After': '60'})):
+            with self.subTest(status=status):
+                self.github.reset()
+                self.verify.reset_mock()
+                self.confirm = self.gh._access_confirmer(timeout=5)
+                self.github.post(FORM, status=302, headers={'Location': '/sessions/sudo'})
+                self.github.get(SUDO, body=self.sudo_page)
+                self.github.post(SUDO, status=status, headers=headers)
+                with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                            'confirm access page.*unknown') as ctx:
+                    self._submit()
+                self.assertIs(type(ctx.exception.__cause__), requests.HTTPError)
+                self.assertEqual(ctx.exception.__cause__.response.status_code, status)
+                self.verify.assert_not_called()
+                self.assertEqual(self._sent(), [('POST', FORM), ('GET', SUDO), ('POST', SUDO)])
+
+    def test_submit_and_verify_429_raises_http_error(self):
+        self.github.post(FORM, status=429)
+        with self.assertRaises(requests.HTTPError) as ctx:
+            self._submit()
+        self.assertEqual(ctx.exception.response.status_code, 429)
+        self.verify.assert_not_called()
+
+    def test_submit_and_verify_rate_limit_403_raises_http_error(self):
+        self.github.post(FORM, status=403, headers={'X-RateLimit-Remaining': '0'})
+        with self.assertRaises(requests.HTTPError):
+            self._submit()
+        self.verify.assert_not_called()
+
+    def test_submit_and_verify_5xx_raises_outcome_unknown(self):
+        self.github.post(FORM, status=502)
+        with self.assertRaises(forms.OutcomeUnknownError) as ctx:
+            self._submit()
+        self.assertIn('HTTP 502', ctx.exception.summary)
+        self.verify.assert_not_called()
+        self.assertEqual(len(self._posts()), 1)
+
+    def test_submit_and_verify_never_sent_post_reraises_request_exception(self):
+        self.github.post(FORM, body=requests.ConnectTimeout('connect timed out'))
+        with self.assertRaises(requests.ConnectTimeout):
+            self._submit()
+        self.verify.assert_not_called()
+
+    def test_submit_and_verify_failed_verification_read_raises_outcome_unknown(self):
+        for error in (requests.ConnectionError('reset'), forms.PageShapeError('changed'),
+                      requests.HTTPError('429')):
+            with self.subTest(type(error).__name__):
+                self.github.reset()
+                self.github.post(FORM, status=302, headers={'Location': PAGE})
+                self.verify.side_effect = error
+                with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                            'whether it took effect is unknown') as ctx:
+                    self._submit()
+                self.assertIs(ctx.exception.__cause__, error)
+
+    def test_submit_and_verify_verification_read_on_sign_in_page_raises_outcome_unknown(self):
+        self.github.post(FORM, status=302, headers={'Location': PAGE})
+        error = api.LoginChallengeError('sign-in page', summary='HTTP 200 at /login',
+                                        errors=['Sign in again'])
+        self.verify.side_effect = error
+        with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                    're-reading the state failed, so whether it took effect is '
+                                    'unknown: sign-in page') as ctx:
+            self._submit()
+        self.assertNotIsInstance(ctx.exception, api.LoginChallengeError)
+        self.assertIs(ctx.exception.__cause__, error)
+        self.assertEqual((ctx.exception.summary, ctx.exception.errors),
+                         ('HTTP 200 at /login', ['Sign in again']))
+        self.assertEqual(len(self._posts()), 1)
+
+    def test_submit_and_verify_never_resends_post(self):
+        answers = [
+            (dict(status=500), forms.OutcomeUnknownError),
+            (dict(status=429), requests.HTTPError),
+            (dict(status=302, headers={'Location': '/login'}), forms.OutcomeUnknownError),
+            (dict(status=422), forms.PageShapeError),
+            (dict(status=302, headers={'Location': PAGE}), forms.VerificationError),
+            (dict(body='ok'), forms.VerificationError),
+        ]
+        for answer, error in answers:
+            with self.subTest(answer):
+                self.github.reset()
+                self.github.post(FORM, **answer)
+                with self.assertRaises(error):
+                    self._submit()
+                self.assertEqual(len(self._posts()), 1)
