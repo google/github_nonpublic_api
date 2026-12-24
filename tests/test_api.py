@@ -44,6 +44,10 @@ APP_MANIFEST_CONFIRMATION_HTML = os.path.join(
     os.path.dirname(__file__), 'app_manifest_confirmation.html')
 APP_MANIFEST_CONTINUE_SETUP_HTML = os.path.join(
     os.path.dirname(__file__), 'app_manifest_continue_setup.html')
+APP_MANIFEST_OWNER_MISMATCH_HTML = os.path.join(
+    os.path.dirname(__file__), 'app_manifest_owner_mismatch.html')
+APP_MANIFEST_NAME_TAKEN_HTML = os.path.join(
+    os.path.dirname(__file__), 'app_manifest_name_taken.html')
 
 
 class TestApi(TestCase):
@@ -703,6 +707,7 @@ class TestCreateAppFromManifest(TestCase):
                 r"after redirects \[302 .*\]; page title 'Create GitHub App'\.$") as ctx:
             self._create()
         excerpt = ctx.exception.body_excerpt
+        self.assertEqual(ctx.exception.errors, [])  # The page shows no flash banner.
         self.assertIn('value="test-user" type="hidden" name="integration_manifest[owner_login]"',
                       excerpt)
         self.assertNotIn('FIXTURE_MANIFEST_TOKEN', excerpt)
@@ -713,15 +718,100 @@ class TestCreateAppFromManifest(TestCase):
     def test_org_mismatch_without_user_login_meta_names_no_user(self):
         page = self.user_page.replace('<meta name="user-login" content="test-user">', '')
         self._add_preview(body=page)
-        with self.assertRaisesRegex(forms.PageShapeError,
+        with self.assertRaisesRegex(api.OwnerMismatchError,
                                     r'not \[test-org\] \(is the signed-in user an owner of \[test-org\]\?\)'):
             self._create()
         self.assertEqual(len(self.github.requests), 2)
 
+    def test_missing_org_answered_with_the_users_form_raises_owner_mismatch(self):
+        # GitHub answered a manifest posted for an organization that doesn't
+        # exist with a confirmation form for the signed-in user.
+        with open(APP_MANIFEST_OWNER_MISMATCH_HTML, encoding='utf-8') as fp:
+            page = fp.read()
+        self._add_preview(body=page)
+        with self.assertRaisesRegex(
+                api.OwnerMismatchError,
+                r'^GitHub offered to create the app for \[test-user\], not \[test-org\] \(is '
+                r'\[test-user\] an owner of \[test-org\]\?\): HTTP 200 at '
+                r".*/settings/apps/manifest after redirects \[302 .*\]; page title 'Create GitHub "
+                r"App'\. Visible notices: You don't have permission to create apps for test-org\. "
+                r'.* You may still create this app for your own account\.$') as ctx:
+            self._create()
+        # GitHub's explanation, from the page's flash notice.
+        self.assertEqual(ctx.exception.errors, [
+            "You don't have permission to create apps for test-org. Please confirm you have "
+            'appropriate permissions for this account and have entered the name correctly. '
+            'You may still create this app for your own account.'])
+        # Still a PageShapeError, as before the subclass existed.
+        self.assertIsInstance(ctx.exception, forms.PageShapeError)
+        self.assertIsInstance(ctx.exception, ValueError)
+        self.assertIn('OwnerMismatchError', api.__all__)
+        # The excerpt starts at the page's <main>, as for any page.
+        self.assertTrue(ctx.exception.body_excerpt.startswith('<main>'),
+                        ctx.exception.body_excerpt[:40])
+        self.assertIn('name="integration_manifest[owner_login]"', ctx.exception.body_excerpt)
+        self.assertNotIn('FIXTURE_MANIFEST_TOKEN', ctx.exception.body_excerpt)
+        self.assertIsNone(ctx.exception.__cause__)
+        self.assertEqual(len(self.github.requests), 2)
+
+    def test_owner_mismatch_reports_only_visible_flash_banners(self):
+        with open(APP_MANIFEST_OWNER_MISMATCH_HTML, encoding='utf-8') as fp:
+            page = fp.read()
+        flash = '<div class="flash flash-full flash-notice  ">'
+        self.assertIn(flash, page)
+        for name, wrapped in (
+                ('hidden attribute', ('<div hidden>', '</div>')),
+                ('display none', ('<div style="color: red; display: none">', '</div>')),
+                ('closed details', ('<details><summary>More</summary>', '</details>'))):
+            with self.subTest(name):
+                hidden = page.replace(flash, wrapped[0] + flash, 1).replace(
+                    '</div>\n  <template', '</div>' + wrapped[1] + '\n  <template', 1)
+                self.assertIn(wrapped[0] + flash, hidden)
+                self.assertIn(wrapped[1] + '\n  <template', hidden)
+                self.github.reset()
+                self._add_preview(body=hidden)
+                with self.assertRaisesRegex(
+                        api.OwnerMismatchError, r"page title 'Create GitHub App'\.$") as ctx:
+                    self._create()
+                self.assertEqual(ctx.exception.errors, [])
+        # An open <details> shows its contents.
+        shown = page.replace(flash, '<details open><summary>More</summary>' + flash, 1).replace(
+            '</div>\n  <template', '</div></details>\n  <template', 1)
+        self.github.reset()
+        self._add_preview(body=shown)
+        with self.assertRaises(api.OwnerMismatchError) as ctx:
+            self._create()
+        self.assertEqual(len(ctx.exception.errors), 1)
+
+    def test_other_page_shape_problems_are_not_owner_mismatches(self):
+        # The owner can't be checked, is blank, or isn't offered once: not a mismatch.
+        for name, page in (
+                ('no user-login meta',
+                 self.user_page.replace('<meta name="user-login" content="test-user">', '')),
+                ('owner field disabled',
+                 self.page.replace('name="integration_manifest[owner_login]"',
+                                   'name="integration_manifest[owner_login]" disabled')),
+                ('blank owner value',
+                 self.page.replace('value="test-org"', 'value=""')),
+                ('whitespace owner value',
+                 self.page.replace('value="test-org"', 'value="   "'))):
+            with self.subTest(name):
+                self.github.reset()
+                self.github.post(self.BASE + '/settings/apps/new', body=page)
+                with self.assertRaises(forms.PageShapeError) as ctx:
+                    self.gh.create_app_from_manifest(MANIFEST, 's1')
+                self.assertNotIsInstance(ctx.exception, api.OwnerMismatchError)
+        # Also when org_name is requested, a blank owner value is a page shape error.
+        self.github.reset()
+        self._add_preview(body=self.page.replace('value="test-org"', 'value=""'))
+        with self.assertRaisesRegex(forms.PageShapeError, 'empty value') as ctx:
+            self._create()
+        self.assertNotIsInstance(ctx.exception, api.OwnerMismatchError)
+
     def test_org_owned_form_does_not_confirm_a_user_owned_app(self):
         self.github.post(self.BASE + '/settings/apps/new', body=self.page)
         with self.assertRaisesRegex(
-                forms.PageShapeError,
+                api.OwnerMismatchError,
                 r'offered to create the app for \[test-org\], not for the signed-in user \[test-user\]'):
             self.gh.create_app_from_manifest(MANIFEST, 's1')
         self.assertEqual(len(self.github.requests), 1)
@@ -869,6 +959,209 @@ class TestCreateAppFromManifest(TestCase):
         self._assert_body_not_in(ctx.exception)
         self.assertEqual(ctx.exception.body_excerpt, f'<p>{BODY_MARKER}</p>')
         self.assertEqual(len(self.github.requests), 3)
+
+    def test_confirmation_form_shown_again_is_a_rejection(self):
+        # GitHub refused the confirmation and rendered its form again: a
+        # definitive answer, whatever the status and visible errors.
+        error = '<dd class="error">Callback URL is not a valid URL</dd></dl>'
+        with_error = self.page.replace('</dl>', error, 1)
+        self.assertIn(error, with_error)
+        for name, status, body, errors in (
+                ('no visible errors', 200, self.page, []),
+                ('client error', 422, self.page, []),
+                ('visible error', 200, with_error, ['Callback URL is not a valid URL'])):
+            with self.subTest(name):
+                self.github.reset()
+                self._add_preview()
+                self._add_confirm(status=status, body=body)
+                with self.assertRaisesRegex(
+                        forms.FormRejectedError,
+                        rf'^GitHub did not accept the manifest confirmation and showed the '
+                        rf'confirmation form again: HTTP {status} at .*/settings/apps '
+                        rf"\(no redirect\); page title 'Create GitHub App'\. "
+                        r'Visible errors: ') as ctx:
+                    self._create()
+                self.assertEqual(ctx.exception.errors, errors)
+                excerpt = ctx.exception.body_excerpt
+                if errors:
+                    self.assertEqual(excerpt, '')  # Explained by the errors.
+                else:
+                    # Nothing else says why GitHub refused it: the redacted
+                    # page, from its <main>.
+                    self.assertTrue(excerpt.startswith('<main>'), excerpt[:40])
+                    self.assertIn('name="integration_manifest[owner_login]"', excerpt)
+                    self.assertNotIn('FIXTURE_TOKEN', excerpt)
+                    self.assertNotIn('FIXTURE_MANIFEST_TOKEN', excerpt)
+                    self.assertNotIn(excerpt, str(ctx.exception))
+                self.assertNotIn('FIXTURE_TOKEN', str(ctx.exception))
+                self.assertEqual(len(self.github.requests), 3)
+
+    def test_confirmation_form_with_several_codes_is_unknown_outcome(self):
+        # A page that links to two different URLs with a code may mean
+        # GitHub accepted the confirmation, even if it also shows the form.
+        links = ('<a id="redirect" href="http://127.0.0.1/callback?code=FIRST_CODE">x</a>'
+                 '<meta http-equiv="refresh" '
+                 'content="0;url=http://127.0.0.1/callback?code=SECOND_CODE"></main>')
+        body = self.page.replace('</main>', links, 1)
+        self.assertIn(links, body)
+        self._add_preview()
+        self._add_confirm(body=body)
+        with self.assertRaisesRegex(forms.OutcomeUnknownError,
+                                    'links to 2 different URLs with a code') as ctx:
+            self._create()
+        self.assertNotIsInstance(ctx.exception, forms.FormRejectedError)
+        for code in ('FIRST_CODE', 'SECOND_CODE'):
+            self.assertNotIn(code, str(ctx.exception))
+            self.assertNotIn(code, ctx.exception.body_excerpt)
+
+    def test_form_without_owner_field_on_the_answer_is_not_the_confirmation_form(self):
+        self._add_preview()
+        self._add_confirm(body='<form method="post" action="/settings/apps">'
+                               '<input name="integration_manifest[name]"></form>')
+        with self.assertRaises(forms.OutcomeUnknownError):
+            self._create()
+
+    def _name_taken_page(self):
+        with open(APP_MANIFEST_NAME_TAKEN_HTML, encoding='utf-8') as fp:
+            return fp.read()
+
+    def test_taken_name_raises_app_name_unavailable(self):
+        self._add_preview()
+        self._add_confirm(body=self._name_taken_page())
+        with self.assertRaisesRegex(
+                api.AppNameUnavailableError,
+                r"^GitHub refused the manifest confirmation because the app's name is taken or "
+                r"reserved: HTTP 200 at .*/settings/apps \(no redirect\); page title "
+                r"'Create GitHub App'\. Visible errors: Name is already taken\.$") as ctx:
+            self._create()
+        self.assertEqual(ctx.exception.errors, ['Name is already taken'])
+        # Still a FormRejectedError, as before the subclass existed.
+        self.assertIsInstance(ctx.exception, forms.FormRejectedError)
+        self.assertIn('AppNameUnavailableError', api.__all__)
+        self.assertEqual(ctx.exception.body_excerpt, '')
+        self.assertEqual(len(self.github.requests), 3)
+
+    def test_name_reserved_for_an_account_raises_app_name_unavailable(self):
+        self._add_preview()
+        self._add_confirm(body=self._name_taken_page().replace(
+            'Name is already taken', 'Name is reserved for the account @test-account'))
+        with self.assertRaises(api.AppNameUnavailableError) as ctx:
+            self._create()
+        self.assertEqual(ctx.exception.errors, ['Name is reserved for the account @test-account'])
+
+    def test_taken_name_keeps_the_pages_other_errors(self):
+        # Still a taken name, but GitHub's other errors are not dropped.
+        flash = '<div class="flash flash-error">Something else went wrong</div>'
+        body = self._name_taken_page().replace('<main>', '<main>' + flash, 1)
+        self.assertIn(flash, body)
+        self._add_preview()
+        self._add_confirm(body=body)
+        with self.assertRaisesRegex(
+                api.AppNameUnavailableError,
+                r'Visible errors: Name is already taken; Something else went wrong\.$') as ctx:
+            self._create()
+        self.assertEqual(ctx.exception.errors,
+                         ['Name is already taken', 'Something else went wrong'])
+
+    def test_taken_name_messages_are_distinct_and_truncated(self):
+        long_message = 'Name is already taken ' + 'x' * 400
+        for name, messages, expected in (
+                ('repeated', ['Name is already taken'] * 2, ['Name is already taken']),
+                ('long', [long_message], [long_message[:300]])):
+            with self.subTest(name):
+                dds = ''.join(f'<dd class="error">{m}</dd>' for m in messages)
+                body = self._name_taken_page().replace(
+                    '<dd class="error" id="description_000000000000">Name is already taken</dd>',
+                    dds)
+                self.assertIn(dds, body)
+                self.github.reset()
+                self._add_preview()
+                self._add_confirm(body=body)
+                with self.assertRaises(api.AppNameUnavailableError) as ctx:
+                    self._create()
+                self.assertEqual(ctx.exception.errors, expected)
+
+    def test_malformed_name_is_a_plain_rejection(self):
+        # GitHub refuses a malformed name with the same errored field.
+        for message in ('Name cannot be longer than 34 characters',
+                        'Name must contain at least one alphanumeric character'):
+            for body in (self._name_taken_page().replace('Name is already taken', message),
+                         self._name_taken_page().replace(
+                             'Name is already taken</dd>',
+                             f'Name is already taken</dd><dd class="error">{message}</dd>')):
+                with self.subTest(message=message, both='</dd><dd' in body):
+                    self.github.reset()
+                    self._add_preview()
+                    self._add_confirm(body=body)
+                    with self.assertRaises(forms.FormRejectedError) as ctx:
+                        self._create()
+                    self.assertNotIsInstance(ctx.exception, api.AppNameUnavailableError)
+                    self.assertIn(message, ctx.exception.errors)
+
+    def test_taken_name_message_needs_the_errored_name_field(self):
+        page = self._name_taken_page()
+        field = '<dl class="form-group errored">'
+        field_end = 'Name is already taken</dd></dl>'
+
+        def wrap_field(start, end):
+            wrapped = page.replace(field, start + field, 1).replace(field_end, field_end + end, 1)
+            self.assertIn(start + field, wrapped)
+            self.assertIn(field_end + end, wrapped)
+            return wrapped
+
+        clean_form_page = page.replace(
+            'class="form-group errored"', 'class="form-group"'
+        ).replace('<dd class="error" id="description_000000000000">Name is already taken</dd>', '')
+        other_form_errored = clean_form_page.replace(
+            '</main>',
+            '<form action="/other" method="post">'
+            '<dl class="form-group errored">'
+            '<dd><input name="integration_manifest[name]" value="taken"></dd>'
+            '<dd class="error">Name is already taken</dd>'
+            '</dl></form></main>',
+        )
+
+        cases = {
+            'field not errored': page.replace(
+                'class="form-group errored"', 'class="form-group"'),
+            'message hidden': page.replace(
+                '<dd class="error"', '<dd class="error" hidden'),
+            'message elsewhere': page.replace(
+                '<dd class="error" id="description_000000000000">Name is already taken</dd>', ''
+            ).replace('</main>', '<p class="error">Name is already taken</p></main>'),
+            'errored name field in non-confirmation form': other_form_errored,
+            # Hidden from outside the field's dl.
+            'main hidden': page.replace('<main>', '<main hidden>', 1),
+            'field in display none': wrap_field('<div style="display:none">', '</div>'),
+            'field in closed details': wrap_field(
+                '<details><summary>Name</summary>', '</details>'),
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertNotEqual(body, page)
+                self.github.reset()
+                self._add_preview()
+                self._add_confirm(body=body)
+                with self.assertRaises(forms.FormRejectedError) as ctx:
+                    self._create()
+                self.assertNotIsInstance(ctx.exception, api.AppNameUnavailableError)
+                if name == 'message hidden':
+                    # No visible errors: the excerpt starts at the page's
+                    # <main>, as it would for the page GitHub sent.
+                    excerpt = ctx.exception.body_excerpt
+                    self.assertTrue(excerpt.startswith('<main>'), excerpt[:40])
+        # An open <details> shows the message.
+        self.github.reset()
+        self._add_preview()
+        self._add_confirm(body=wrap_field('<details open><summary>Name</summary>', '</details>'))
+        with self.assertRaises(api.AppNameUnavailableError):
+            self._create()
+
+    def test_visible_flash_messages_respects_limit(self):
+        flashes = ''.join(f'<div class="flash">msg-{i}</div>' for i in range(7))
+        doc = forms.parse_page(f'<main>{flashes}<div class="flash">msg-0</div></main>')
+        self.assertEqual(api._visible_flash_messages(doc), [f'msg-{i}' for i in range(5)])
+        self.assertEqual(api._visible_flash_messages(doc, limit=2), ['msg-0', 'msg-1'])
 
     def test_unrecognized_page_excerpt_never_carries_the_manifest_code(self):
         # The code converts into the app's private key, so a page that links

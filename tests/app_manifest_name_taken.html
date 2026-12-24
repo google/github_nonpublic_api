@@ -1,0 +1,53 @@
+<!--
+  The page a GitHub Enterprise Server 3.21 answered a manifest confirmation
+  for test-org with (200 at /settings/apps, no redirect) when an app with
+  the manifest's name already existed: the confirmation form again, with
+  the name field errored. GitHub answers a name that is an account's login
+  the same way, with "Name is reserved for the account @<login>".
+  Sanitized and trimmed: only a minimal head, the flash container and the
+  main element are kept; the user, organization and app names are replaced
+  with test-user, test-org and test-app, tokens with FIXTURE_* placeholders,
+  and element IDs with zeros.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Create GitHub App</title>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+<div id="js-flash-container" class="flash-container" data-turbo-replace>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+<div class="container-lg tmp-px-3 tmp-py-6 tmp-pb-md-10">
+    <div class="gutter clearfix">
+      <div class="col-6 mx-auto">
+        <div data-view-component="true" class="Subhead">
+  <h2 data-view-component="true" class="Subhead-heading Subhead-heading--large">Create GitHub App</h2>
+</div>        <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="new_integration_manifest" id="new_integration_manifest" action="/settings/apps" accept-charset="UTF-8" method="post"><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" />
+          <dl class="form-group errored"><dt class="input-label"><div class="field-with-errors"><label for="integration_manifest_name">GitHub App name</label></div></dt><dd><div class="field-with-errors"><input class="form-control width-full" type="text" value="test-app" name="integration_manifest[name]" id="integration_manifest_name" /></div></dd><dd class="error" id="description_000000000000">Name is already taken</dd></dl>
+          <input autocomplete="off" type="hidden" value="{&quot;name&quot;: &quot;test-app&quot;, &quot;url&quot;: &quot;https://example.com&quot;, &quot;public&quot;: false, &quot;redirect_url&quot;: &quot;http://127.0.0.1/callback&quot;}" name="integration_manifest[data]" id="integration_manifest_data" />
+          <input autocomplete="off" value="test-org" type="hidden" name="integration_manifest[owner_login]" id="integration_manifest_owner_login" />
+          <input autocomplete="off" type="hidden" name="integration_manifest[manifest_token]" id="integration_manifest_manifest_token" />
+            <input autocomplete="off" value="test_state" type="hidden" name="integration_manifest[state]" id="integration_manifest_state" />
+          <input type="submit" name="commit" value="Create GitHub App for test-org" class="btn btn-primary btn-block" data-disable-with="Create GitHub App for test-org" />
+</form>      </div>
+    </div>
+  </div>
+      </main>
+</body>
+</html>

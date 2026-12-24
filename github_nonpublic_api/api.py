@@ -39,11 +39,13 @@ from github_nonpublic_api.forms import VerificationError as VerificationError
 __all__ = [
     "GITHUB_URL",
     "Api",
+    "AppNameUnavailableError",
     "FormError",
     "FormRejectedError",
     "LoginChallengeError",
     "OrganizationUsage",
     "OutcomeUnknownError",
+    "OwnerMismatchError",
     "PageShapeError",
     "VerificationError",
     "create_login_session",
@@ -58,6 +60,35 @@ class LoginChallengeError(forms.FormError, RuntimeError):
     for a two-factor code that no callback can provide. Or GitHub answered a
     request with its sign-in or sudo confirmation page instead of acting on
     it."""
+
+
+class OwnerMismatchError(forms.PageShapeError):
+    """GitHub's manifest confirmation form would make another account the
+    app's owner than the one requested, so it was not sent.
+
+    GitHub answers a manifest posted for an organization that doesn't exist,
+    or whose apps the signed-in user can't create (it isn't an owner), with
+    a confirmation form for the signed-in user's own account, so these can't
+    be told apart. A `PageShapeError`, as before this subclass existed; its
+    `body_excerpt` holds a redacted excerpt of the page, and its `errors`
+    the flash banners the page shows, such as GitHub's notice "You don't
+    have permission to create apps for <org>. ... You may still create this
+    app for your own account." The message includes them too.
+    """
+
+
+class AppNameUnavailableError(forms.FormRejectedError):
+    """GitHub refused the manifest confirmation because the app's name is
+    taken: another GitHub App has it, or it is reserved for a user or
+    organization login. Its `errors` are GitHub's messages for the name
+    field (for example "Name is already taken"), then any other errors the
+    page shows (such as a flash banner). A `forms.FormRejectedError`,
+    as before this subclass existed. No app was registered.
+
+    A malformed name (too long, or without a letter or digit) is refused
+    with the same markup but other messages, and raises a plain
+    `forms.FormRejectedError`.
+    """
 
 
 # Names of form fields whose values are credentials: the sign-in password,
@@ -385,6 +416,24 @@ def _manifest_confirmation_candidates(doc, page: requests.Response) -> list:
     return candidates
 
 
+def _visible_text(element) -> str:
+    """The text of `element` with whitespace collapsed, truncated to 300
+    characters like `forms.page_errors` texts."""
+    return " ".join("".join(element.itertext()).split())[:300]
+
+
+def _visible_flash_messages(doc, limit: int = 5) -> list:
+    """The distinct texts of the flash banners (`.flash`, such as
+    `flash-notice` or `flash-error`) that `doc` shows, at most `limit`."""
+    messages = []
+    for element in forms.visible_elements(doc):
+        if "flash" in (element.attrib.get("class") or "").split():
+            text = _visible_text(element)
+            if text and text not in messages:
+                messages.append(text)
+    return messages[:limit]
+
+
 def _unexpected_page_error(message: str, response: requests.Response) -> forms.FormError:
     """`FormRejectedError` if `response` shows visible errors, else
     `PageShapeError` with a redacted excerpt of the body as `body_excerpt`.
@@ -419,12 +468,14 @@ def _find_manifest_confirmation_form(doc, page: requests.Response, org_name: Opt
     Raises:
         forms.FormRejectedError: There is no such form and the page shows
             visible errors (for example, an invalid manifest).
-        forms.PageShapeError: There is no such form or more than one, it
-            offers to create the app for another account (for example the
-            signed-in user, who can't create `org_name`'s apps), the
-            signed-in user can't be told from the page, or the form has no
-            submit button. Its `body_excerpt` is a redacted excerpt of
-            `page`.
+        OwnerMismatchError: The form offers to create the app for another
+            account (for example the signed-in user's own account, when
+            `org_name` doesn't exist or the user can't create its apps).
+            Its `errors` are the page's visible flash banners.
+        forms.PageShapeError: There is no such form or more than one, the
+            owner field is empty, the signed-in user can't be told from the
+            page, or the form has no submit button. Its `body_excerpt` is a
+            redacted excerpt of `page`.
     """
     summary = forms.response_summary(page)
 
@@ -450,11 +501,31 @@ def _find_manifest_confirmation_form(doc, page: requests.Response, org_name: Opt
             f"The manifest confirmation form submits {len(offered)} values for {_MANIFEST_OWNER_FIELD}, "
             f"not one"
         )
+    if not offered[0].strip():
+        raise page_shape_error(
+            f"The manifest confirmation form submits an empty value for {_MANIFEST_OWNER_FIELD}"
+        )
     signed_in = _signed_in_login(doc)
+
+    def owner_mismatch_error(message: str) -> OwnerMismatchError:
+        # GitHub explains the offer in a flash notice, for example "You don't
+        # have permission to create apps for <org>. ... You may still create
+        # this app for your own account."
+        notices = _visible_flash_messages(doc)
+        # Each notice ends with its own period, so drop it before the list's.
+        shown = "; ".join(notice.rstrip(".") for notice in notices)
+        shown = f" Visible notices: {shown}." if shown else ""
+        return OwnerMismatchError(
+            f"{message}: {summary}.{shown}",
+            summary=summary,
+            errors=notices,
+            body_excerpt=forms.redacted_body_excerpt(page.text),
+        )
+
     if org_name:
         if offered[0].lower() != org_name.lower():
             user = f"[{signed_in}]" if signed_in else "the signed-in user"
-            raise page_shape_error(
+            raise owner_mismatch_error(
                 f"GitHub offered to create the app for [{offered[0]}], not [{org_name}] (is {user} "
                 f"an owner of [{org_name}]?)"
             )
@@ -464,7 +535,7 @@ def _find_manifest_confirmation_form(doc, page: requests.Response, org_name: Opt
             f"user is signed in (no user-login <meta> tag), so it can't be checked"
         )
     elif offered[0].lower() != signed_in.lower():
-        raise page_shape_error(
+        raise owner_mismatch_error(
             f"GitHub offered to create the app for [{offered[0]}], not for the signed-in user "
             f"[{signed_in}]"
         )
@@ -544,11 +615,10 @@ def _meta_refresh_target(content: str) -> str:
     return next((group for group in match.groups() if group is not None), "") if match else ""
 
 
-def _page_callback_urls(response: requests.Response) -> list:
-    """The distinct absolute URLs with a `code` that `response`'s page sends
-    a browser to: the href of its `a#redirect` link and the target of a
-    `<meta http-equiv="refresh">`."""
-    doc = forms.parse_page(response.text)
+def _page_callback_urls(doc, response: requests.Response) -> list:
+    """The distinct absolute URLs with a `code` that `response`'s page,
+    parsed as `doc`, sends a browser to: the href of its `a#redirect` link
+    and the target of a `<meta http-equiv="refresh">`."""
     targets = [
         a.attrib.get("href") or ""
         for a in doc.iter("a")
@@ -567,6 +637,53 @@ def _page_callback_urls(response: requests.Response) -> list:
     return urls
 
 
+# The manifest confirmation form's app name field.
+_MANIFEST_NAME_FIELD = "integration_manifest[name]"
+# GitHub's messages for a name another app has ("Name is already taken") or
+# that is reserved for a login ("Name is reserved for the account @<login>").
+# GitHub shows other errors on the name field with the same markup, for
+# example "Name cannot be longer than 34 characters" or "Name must contain
+# at least one alphanumeric character": those are bad input, not a taken
+# name, so only these messages count.
+_NAME_TAKEN_ERROR = re.compile(r"\bis already taken\b|\bis reserved for the account\b", re.I)
+
+
+def _unavailable_name_errors(doc, candidate_forms) -> list:
+    """The visible error messages of the name field of a manifest
+    confirmation form GitHub rendered again, if the field is errored and
+    every message says the name is taken or reserved; else [].
+
+    GitHub marks the field's `dl.form-group` with the `errored` class and
+    puts each message in a `dd.error` inside it. A message counts only if it
+    is visible from the document root (see `forms.visible_elements`).
+    """
+    visible = set(forms.visible_elements(doc))
+    for form in candidate_forms:
+        controls, parents = forms.browser_controls(doc, form)
+        for control in controls:
+            if control.attrib.get("name") != _MANIFEST_NAME_FIELD:
+                continue
+            group = parents.get(control)
+            while group is not None and not (
+                group.tag == "dl"
+                and {"form-group", "errored"} <= set((group.attrib.get("class") or "").split())
+            ):
+                group = parents.get(group)
+            if group is None:
+                continue
+            messages = []
+            for element in group.iter("dd"):
+                classes = (element.attrib.get("class") or "").split()
+                if "error" not in classes or element not in visible:
+                    continue
+                text = _visible_text(element)
+                if text and text not in messages:
+                    messages.append(text)
+            if messages and all(_NAME_TAKEN_ERROR.search(m) for m in messages):
+                return messages
+    return []
+
+
 def _manifest_callback_from_page(response: requests.Response) -> str:
     """The callback URL with the conversion `code` on the page that answered
     a manifest confirmation without a redirect.
@@ -579,21 +696,55 @@ def _manifest_callback_from_page(response: requests.Response) -> str:
     the app's credentials.
 
     Raises:
+        AppNameUnavailableError: The page has no URL with a code and shows
+            the confirmation form again with its name field errored
+            because the name is taken or reserved. Its `errors` are the
+            name field's messages, then any other visible errors.
         forms.FormRejectedError: The page has no URL with a code and shows
-            visible errors.
-        forms.PageShapeError: The page has no URL with a code or visible
-            errors, and a client error status (4xx), which GitHub returns
-            when it refuses a request. Its `body_excerpt` holds a redacted
-            excerpt of the page.
+            the confirmation form again (GitHub refused it, whatever the
+            status, with or without visible errors), or shows visible
+            errors. If the form came back without visible errors, its
+            `body_excerpt` holds a redacted excerpt of the page, since
+            nothing else says why GitHub refused it.
+        forms.PageShapeError: The page has no URL with a code, no
+            confirmation form and no visible errors, and a client error
+            status (4xx), which GitHub returns when it refuses a request.
+            Its `body_excerpt` holds a redacted excerpt of the page.
         forms.OutcomeUnknownError: The page has a 2xx status, no URL with a
-            code and no visible errors, or it has several different URLs
-            with a code, so whether GitHub accepted the confirmation is
-            unknown. Its `body_excerpt` holds a redacted excerpt of the page.
+            code, no confirmation form and no visible errors, or it has
+            several different URLs with a code, so whether GitHub accepted
+            the confirmation is unknown. Its `body_excerpt` holds a
+            redacted excerpt of the page.
     """
-    urls = _page_callback_urls(response)
+    doc = forms.parse_page(response.text)
+    urls = _page_callback_urls(doc, response)
     if len(urls) == 1:
         return urls[0]
     errors = forms.page_errors(response.text)
+    candidates = _manifest_confirmation_candidates(doc, response) if not urls else []
+    if candidates:
+        # GitHub renders the confirmation form again when it refuses the
+        # confirmation; a form that it accepted would not come back.
+        summary = forms.response_summary(response)
+        name_errors = _unavailable_name_errors(doc, candidates)
+        if name_errors:
+            # Keep the page's other errors, such as a flash banner, too.
+            all_errors = name_errors + [e for e in errors if e not in name_errors]
+            raise AppNameUnavailableError(
+                f"GitHub refused the manifest confirmation because the app's name is taken or "
+                f"reserved: {summary}. Visible errors: {'; '.join(all_errors)}.",
+                summary=summary,
+                errors=all_errors,
+            )
+        raise forms.FormRejectedError(
+            f"GitHub did not accept the manifest confirmation and showed the confirmation form "
+            f"again: {summary}. Visible errors: {'; '.join(errors) or 'none'}.",
+            summary=summary,
+            errors=errors,
+            # Without visible errors, only the page can tell why, for
+            # example a form that no longer matches what GitHub expects.
+            body_excerpt="" if errors else forms.redacted_body_excerpt(response.text),
+        )
     if not urls and (errors or not response.ok):
         raise _unexpected_page_error("GitHub did not accept the manifest confirmation", response)
     summary = forms.response_summary(response)
@@ -716,26 +867,44 @@ class Api(object):
             LoginChallengeError: GitHub sent the session to its sign-in or
                 sudo confirmation page. No app was created.
             forms.FormRejectedError: GitHub rendered visible errors instead of
-                the confirmation page, or answered the confirmation with
-                visible errors and no URL with a `code`.
+                the confirmation page, or answered the confirmation with the
+                confirmation form again (it refused it, with or without
+                visible errors) or with visible errors, and no URL with a
+                `code`. For the confirmation form shown again without
+                visible errors, `body_excerpt` holds a redacted excerpt of
+                the page.
+            AppNameUnavailableError: GitHub answered the confirmation with
+                the confirmation form again because the app's name is
+                already taken by another app or reserved for an account's
+                login (`errors` holds its messages, then any other visible
+                errors). A `forms.FormRejectedError`; no app was registered.
+                Other refusals of the name, such as a name that is too long,
+                are plain `forms.FormRejectedError`s.
+            OwnerMismatchError: The confirmation form would make another
+                account the app's owner: GitHub offers the signed-in user's
+                own account when `org_name` doesn't exist or the user can't
+                create its apps (isn't an owner), and the two can't be told
+                apart. The confirmation was not sent. A
+                `forms.PageShapeError`; `errors` holds the page's visible
+                flash banners, such as GitHub's notice that the user can't
+                create the organization's apps.
             forms.PageShapeError: The manifest was answered with an error
                 status or without a single confirmation form with a submit
-                button, or the confirmation form would make another account
-                the app's owner (as GitHub offers when the signed-in user
-                can't create `org_name`'s apps); the confirmation was not
-                sent. Or the confirmation was answered with a client error
-                status (4xx) and no URL with a `code`. Its `body_excerpt`
-                holds a redacted excerpt of the page.
+                button; the confirmation was not sent. Or the confirmation
+                was answered with a client error status (4xx) and no URL
+                with a `code`. Its `body_excerpt` holds a redacted excerpt
+                of the page.
             forms.OutcomeUnknownError: The confirmation may have reached
                 GitHub, but no definitive answer came back; GitHub answered
                 with a redirect (even to a URL with a `code`) to anywhere
                 but its sign-in or sudo confirmation page; or it answered
                 with a page that links to several different URLs with a
-                `code`, or with a 2xx page that has no URL with a `code` and
-                no visible errors (for these pages, `body_excerpt` holds a
-                redacted excerpt). Whether GitHub accepted the confirmation
-                is unknown; no app was registered either way, since that
-                takes exchanging a code and the caller gets none.
+                `code`, or with a 2xx page that has no URL with a `code`, no
+                confirmation form and no visible errors (for these pages,
+                `body_excerpt` holds a redacted excerpt). Whether GitHub
+                accepted the confirmation is unknown; no app was registered
+                either way, since that takes exchanging a code and the
+                caller gets none.
             requests.RequestException: Step 1 failed, or the confirmation was
                 never sent or was rate limited. No app was created. Step 1 is
                 retried on rate limits and server errors. It is not retried
@@ -745,6 +914,13 @@ class Api(object):
                 `create_login_session(session=...)` it has no transport
                 retries at all, not even for connection failures, unless the
                 caller mounted them (see `forms.configure_session_adapters`).
+
+        An exception raised because a request failed has the `requests`
+        exception as its `__cause__`: a `forms.FormRejectedError` or
+        `forms.PageShapeError` for the manifest POST's error status (the
+        `requests.HTTPError`, whose `response` is GitHub's answer), and a
+        `forms.OutcomeUnknownError` for a confirmation that got no answer.
+        Exceptions raised for a page GitHub answered with have no cause.
         """
         apps_path = _ORG_APPS_PATH.format(org_name=org_name) if org_name else _USER_APPS_PATH
         try:

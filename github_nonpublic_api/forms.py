@@ -48,9 +48,10 @@ and a response summary, so callers can tell a rejected submission
 a submission whose outcome is unknown (`OutcomeUnknownError`) from one that
 GitHub accepted but that, as re-reading the state shows, did not take effect
 (`VerificationError`). A
-`PageShapeError` raised for a response, or an `OutcomeUnknownError` raised
-for a page that neither confirms nor rejects a submission, also carries a
-redacted excerpt of the page, outside the error message.
+`PageShapeError` raised for a response, an `OutcomeUnknownError` raised
+for a page that neither confirms nor rejects a submission, or a
+`FormRejectedError` raised for a re-rendered form without visible errors
+also carries a redacted excerpt of the page, outside the error message.
 """
 
 from __future__ import annotations
@@ -94,9 +95,11 @@ class FormError(Exception):
             the message, so `str(error)` and logs of it never contain page
             HTML. It is set only when the page itself needs diagnosing
             because GitHub answered with a page of unexpected shape: by a
-            `PageShapeError` raised for a response, or by an
+            `PageShapeError` raised for a response, by an
             `OutcomeUnknownError` raised because a submission was answered
-            with a page that neither confirms nor rejects it. Other errors
+            with a page that neither confirms nor rejects it, or by a
+            `FormRejectedError` raised because a submission was answered
+            with its form again but without visible errors. Other errors
             are explained by `summary` and `errors`.
     """
 
@@ -119,8 +122,9 @@ class PageShapeError(FormError, ValueError):
 
 
 class FormRejectedError(FormError, ValueError):
-    """GitHub rejected a submission and rendered visible errors explaining why
-    (for example, a name that is already taken)."""
+    """GitHub rejected a submission: it rendered visible errors explaining
+    why (for example, a name that is already taken), or answered with the
+    submitted form again."""
 
 
 class OutcomeUnknownError(FormError):
