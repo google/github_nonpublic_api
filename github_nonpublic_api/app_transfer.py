@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reads ownership and transfer targets for GitHub App enterprise transfer (internal).
+"""Transfers an organization-owned GitHub App to an enterprise (internal).
 
-Provides read helpers (`read_app_ownership`, `resolve_transfer_target`) for
-transferring an organization-owned GitHub App to an enterprise.
+Provides read helpers (`read_app_ownership`, `resolve_transfer_target`) and
+the `AppTransfer` orchestrator backing `Api.transfer_app_to_enterprise`.
 
 Callers import the exceptions from `api`, which re-exports them; this module
 is not a public interface.
@@ -26,13 +26,15 @@ from __future__ import annotations
 import dataclasses
 import enum
 import re
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import requests
+from absl import logging
 
 from github_nonpublic_api import app_pages
 from github_nonpublic_api import forms
+from github_nonpublic_api.confirm_access import LoginChallengeError
 
 
 class OwnershipState(enum.Enum):
@@ -299,3 +301,348 @@ def resolve_transfer_target(
             answer,
         )
     return targets[0]
+
+
+def _error_summary(error: Exception) -> str:
+    """The `summary` of the response behind `error`, or "" if none."""
+    if isinstance(error, forms.FormError):
+        return error.summary
+    response = getattr(error, "response", None)
+    return forms.response_summary(response) if response is not None else ""
+
+
+class AppTransfer:
+    """One call of `Api.transfer_app_to_enterprise`; see its docstring.
+
+    `LoginChallengeError` is raised only while no POST of the call has been
+    sent (`sent_post`). Once one may have taken effect, a sign-in page or an
+    access confirmation that fails, anywhere in the call, raises
+    `forms.OutcomeUnknownError` chained to the `LoginChallengeError`, and no
+    further POST is sent: calling again reads the ownership first, so it
+    returns if the transfer happened, and raises `LoginChallengeError`
+    before any POST if the problem persists.
+    """
+
+    def __init__(
+        self,
+        session: requests.Session,
+        base_url: str,
+        org_name: str,
+        app_slug: str,
+        enterprise_slug: str,
+        *,
+        timeout: int,
+        confirm_access: Callable[[requests.Response], None],
+        max_retries: int = forms.MAX_RETRIES,
+        max_delay: float = forms.MAX_DELAY_SECONDS,
+    ):
+        app_pages.check_path_segment("org_name", org_name)
+        app_pages.check_path_segment("app_slug", app_slug)
+        app_pages.check_path_segment("enterprise_slug", enterprise_slug)
+        self._session = session
+        self._base_url = base_url
+        self._org = org_name
+        self._slug = app_slug
+        self._enterprise = enterprise_slug
+        self._timeout = timeout
+        self._confirm_access = confirm_access
+        self._max_retries = max_retries
+        self._max_delay = max_delay
+        self._app_path = app_pages.org_app_path(org_name, app_slug)
+        self._transfer_path_pattern = app_pages.enterprise_transfer_path_pattern(enterprise_slug)
+        # Whether this call sent a POST, across a restart after confirming
+        # access. From then on, its outcome may depend on that POST.
+        self.sent_post = False
+
+    def run(self) -> bool:
+        """Runs the call. A `LoginChallengeError` raised before any POST
+        says that calling again is safe; one raised after a POST becomes
+        `forms.OutcomeUnknownError`, chained to it (the steps that read
+        after a POST already raise it, with their context; this covers the
+        restart bound and any other)."""
+        try:
+            return self._run()
+        except LoginChallengeError as e:
+            if self.sent_post:
+                raise forms.OutcomeUnknownError(
+                    f"A POST of this call may have taken effect, so whether the transfer of app "
+                    f"[{self._slug}] happened is unknown; call again, after signing in if needed: "
+                    f"{e}",
+                    summary=e.summary,
+                    errors=e.errors,
+                ) from e
+            raise LoginChallengeError(
+                f"{e} (No POST of this call was sent, so it changed nothing; calling again is "
+                f"safe.)",
+                summary=e.summary,
+                errors=e.errors,
+            ) from e
+
+    def _run(self) -> bool:
+        # The confirmer allows one confirmation per call, so a second confirm
+        # access page raises LoginChallengeError from the confirmer, and this
+        # restarts at most once, also when GitHub answers a POST with the
+        # confirm access page whose forms post back to it, which is never
+        # answered. A restart follows a POST, so `run` reports the
+        # LoginChallengeError raised at the bound as an unknown outcome.
+        restart: Optional[app_pages.RestartFromStateRead] = None
+        for _ in range(2):
+            try:
+                return self._attempt(restart)
+            except app_pages.RestartFromStateRead as e:
+                restart = e
+                if e.access_confirmed:
+                    logging.info("Confirmed access; reading the ownership of %s again", self._slug)
+                else:
+                    logging.info(
+                        "GitHub answered a POST with its confirm access page, with forms that post "
+                        "back to it; not answering it, reading the ownership of %s again",
+                        self._slug,
+                    )
+        assert restart is not None
+        if restart.access_confirmed:
+            problem = (
+                f"GitHub asked to confirm access again after the restart of the transfer of app "
+                f"[{self._slug}]"
+            )
+        else:
+            # The first restart may have followed either kind of page.
+            problem = (
+                f"After the restart of the transfer of app [{self._slug}], GitHub answered a POST "
+                f"with its confirm access page, with forms that post back to the POST (they were "
+                f"not answered)"
+            )
+        raise LoginChallengeError(
+            f"{problem}: {restart.summary}",
+            summary=restart.summary,
+        )
+
+    def _get_page_at(self, path_or_url: str, what: str, **kwargs) -> Optional[requests.Response]:
+        return app_pages.get_page_at(
+            self._session,
+            self._base_url,
+            path_or_url,
+            what,
+            timeout=self._timeout,
+            confirm_access=self._confirm_access,
+            max_retries=self._max_retries,
+            max_delay=self._max_delay,
+            **kwargs,
+        )
+
+    def _read_ownership(self) -> Ownership:
+        return read_app_ownership(
+            self._session,
+            self._base_url,
+            self._org,
+            self._slug,
+            self._enterprise,
+            timeout=self._timeout,
+            confirm_access=self._confirm_access,
+            max_retries=self._max_retries,
+            max_delay=self._max_delay,
+        )
+
+    def _verify(self, accept_pending: bool, found: Optional[list] = None) -> app_pages.Verify:
+        """A verification callable whose target state is ENTERPRISE, or also
+        TRANSFER_PENDING if `accept_pending`. It appends each ownership it
+        reads to `found`, if given. `_read_ownership`'s errors propagate, so
+        that `read_after_post` reports an app that is gone as an unknown
+        outcome and a transfer pending to another account as
+        InvalidAppChangeError, never as an unchanged state."""
+
+        def verify() -> Tuple[bool, str]:
+            ownership = self._read_ownership()
+            if found is not None:
+                found.append(ownership)
+            targets = {OwnershipState.ENTERPRISE}
+            if accept_pending:
+                targets.add(OwnershipState.TRANSFER_PENDING)
+            return ownership.state in targets, f"ownership {ownership.state.value}"
+
+        return verify
+
+    def _attempt(self, restart: Optional[app_pages.RestartFromStateRead] = None) -> bool:
+        """One pass from the ownership read; `restart` is set when GitHub
+        answered a POST of the previous pass with its confirm access page."""
+        if restart is None:
+            ownership = self._read_ownership()
+        else:
+            # GitHub may have acted on that POST, so this read decides its
+            # outcome: a failure leaves it unknown, as after any POST. If
+            # GitHub answered the POST with the confirm access page whose
+            # forms post back to it, this read's GET is where access is
+            # confirmed.
+            what = f"a POST of the transfer of app [{self._slug}] to enterprise [{self._enterprise}]"
+            if not restart.access_confirmed:
+                what += (
+                    " (with GitHub's confirm access page, whose forms post back to the POST and "
+                    "were not answered)"
+                )
+            ownership = app_pages.read_after_post(self._read_ownership, what, restart.summary)
+        if ownership.state is OwnershipState.ENTERPRISE:
+            return self.sent_post
+        if ownership.state is OwnershipState.TRANSFER_PENDING:
+            assert ownership.transfer_path is not None
+            return self._complete(ownership.transfer_path, linked=True)
+
+        page = ownership.advanced_page
+        assert page is not None
+        doc = forms.parse_page(page.text)
+        summary = forms.response_summary(page)
+        if not app_pages.forms_with_action(doc, page.url, self._app_path + "/public", "put"):
+            raise app_pages.InvalidAppChangeError(
+                f"App [{self._slug}] is public (its advanced page offers no \"Make public\" form); "
+                f"only private apps can be transferred to an enterprise: {summary}.",
+                summary=summary,
+            )
+        transfer_forms = app_pages.forms_with_action(
+            doc, page.url, self._app_path + "/transfer", "put"
+        )
+        assert len(transfer_forms) == 1
+        form = transfer_forms[0]
+        baseline_errors = forms.page_errors(page.text)
+        try:
+            target = resolve_transfer_target(
+                self._session,
+                self._base_url,
+                self._org,
+                self._slug,
+                self._enterprise,
+                page,
+                form,
+                timeout=self._timeout,
+                confirm_access=self._confirm_access,
+                max_retries=self._max_retries,
+                max_delay=self._max_delay,
+            )
+        except LoginChallengeError as e:
+            # After a restart, a POST of this call came before this read.
+            if not self.sent_post:
+                raise
+            raise self._outcome_unknown_after_post(e, "reading the transfer suggestions") from e
+        data = forms.browser_form_data(doc, form, values={"transfer_to": target})
+        submit_url = forms.action_url(form, page.url)
+        what = f"the transfer of app [{self._slug}] to enterprise [{self._enterprise}]"
+
+        logging.info("Transferring app %s to %s at %s", self._slug, target, submit_url)
+        self.sent_post = True
+        response = forms.submit_once(
+            self._session, submit_url, data=data, allow_redirects=False, timeout=self._timeout
+        )
+        app_pages.check_post_answer(response, submit_url, self._confirm_access)
+
+        extra_errors = None
+        location = (response.headers.get("Location") or "").strip()
+        if 300 <= response.status_code < 400 and location:
+            target_url = urljoin(submit_url, location)
+            if forms.same_origin(target_url, submit_url):
+                path = urlparse(target_url).path.rstrip("/")
+                if self._transfer_path_pattern.fullmatch(path):
+                    # GitHub created the transfer.
+                    return self._complete(path, linked=False)
+                # GitHub shows why it refused in the flash container of the
+                # page it redirects to, so open it once, as a browser does.
+                extra_errors = self._flash_errors_at(target_url, what, response)
+        found: list = []
+        app_pages.classify_post_answer(
+            response,
+            baseline_errors,
+            self._verify(accept_pending=True, found=found),
+            what,
+            extra_errors,
+        )
+        # The target state holds, so the verification read found it.
+        verified = found[-1]
+        if verified.state is OwnershipState.TRANSFER_PENDING:
+            assert verified.transfer_path is not None
+            return self._complete(verified.transfer_path, linked=True)
+        return True
+
+    def _outcome_unknown_after_post(
+        self, error: LoginChallengeError, step: str
+    ) -> forms.OutcomeUnknownError:
+        """The `forms.OutcomeUnknownError` for `error`, a
+        LoginChallengeError raised by `step` after a POST of this call; the
+        caller chains it to `error`."""
+        return forms.OutcomeUnknownError(
+            f"A POST of this call may have taken effect, but {step} failed, so whether it took "
+            f"effect is unknown; call again, after signing in if needed: {error}",
+            summary=error.summary,
+            errors=error.errors,
+        )
+
+    def _flash_errors_at(self, url: str, what: str, response: requests.Response) -> list:
+        """The flash errors of the page at `url`, which `response`, the
+        answer to `what`, redirected to; none if it answered 404. The page
+        must be at `url` itself (see `app_pages.get_page_at`): a page that a
+        further redirect leads to, such as one on another host, doesn't supply
+        them, and the read then fails as an unknown outcome."""
+        page = app_pages.read_after_post(
+            lambda: self._get_page_at(url, "the page the transfer redirected to"),
+            what,
+            forms.response_summary(response),
+        )
+        return forms.flash_errors(page.text) if page is not None else []
+
+    def _complete(self, transfer_path: str, linked: bool) -> bool:
+        """Opens the transfer page and submits Complete transfer.
+
+        `linked` tells whether the organization's advanced page linked the
+        transfer page, so that the transfer is known to be pending; if not,
+        the path is the Location of GitHub's answer to the transfer POST.
+        Either way the path names the enterprise, but the page isn't checked
+        to name the app: it is the page GitHub itself pointed this call to,
+        and the ownership read after the accept POST decides the outcome.
+        """
+        pending = "it stays pending" if linked else "the transfer may be pending; call again"
+        try:
+            # The accept form, and so the accept POST's URL, comes only from
+            # the transfer page itself, not from a page a redirect leads to.
+            page = self._get_page_at(
+                transfer_path, f"the transfer page of app [{self._slug}]"
+            )
+        except LoginChallengeError as e:
+            if not self.sent_post:
+                raise
+            raise self._outcome_unknown_after_post(
+                e, f"opening the transfer page {transfer_path}"
+            ) from e
+        except (requests.RequestException, forms.PageShapeError) as e:
+            if not self.sent_post:
+                raise
+            raise forms.OutcomeUnknownError(
+                f"A POST of this call may have taken effect, but opening the transfer page "
+                f"{transfer_path} failed: {e}",
+                summary=_error_summary(e),
+            ) from e
+        if page is None:
+            raise forms.PageShapeError(
+                f"The transfer page {transfer_path} of app [{self._slug}] answered 404, so the "
+                f"transfer can't be completed; {pending}",
+                summary=_not_found_summary(self._base_url, transfer_path),
+            )
+        doc = forms.parse_page(page.text)
+        accept_forms = app_pages.forms_with_action(doc, page.url, transfer_path + "/accept", "put")
+        if len(accept_forms) != 1:
+            raise app_pages.page_shape_error(
+                f"Expected one Complete transfer form on the transfer page {transfer_path} of app "
+                f"[{self._slug}], found {len(accept_forms)}; {pending}",
+                page,
+            )
+        form = accept_forms[0]
+        data = forms.browser_form_data(doc, form)
+        submit_url = forms.action_url(form, page.url)
+        logging.info("Completing the transfer of app %s at %s", self._slug, submit_url)
+        self.sent_post = True
+        app_pages.submit_and_verify(
+            self._session,
+            submit_url,
+            data,
+            timeout=self._timeout,
+            confirm_access=self._confirm_access,
+            baseline_errors=forms.page_errors(page.text),
+            verify=self._verify(accept_pending=False),
+            what=f"completing the transfer of app [{self._slug}] to enterprise [{self._enterprise}]",
+        )
+        return True

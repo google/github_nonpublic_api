@@ -41,6 +41,8 @@ def _path(name):
 APP_SETTINGS_ADVANCED_HTML = _path('app_settings_advanced.html')
 APP_TRANSFER_SUGGESTIONS_HTML = _path('app_transfer_suggestions.html')
 APP_TRANSFER_PENDING_ADVANCED_HTML = _path('app_transfer_pending_advanced.html')
+APP_TRANSFER_PAGE_HTML = _path('app_transfer_page.html')
+APP_TRANSFER_REFUSED_HTML = _path('app_transfer_refused.html')
 APP_ENTERPRISE_SETTINGS_GENERAL_HTML = _path('app_enterprise_settings_general.html')
 
 APP_PATH = '/organizations/test-org/settings/apps/test-app'
@@ -167,9 +169,32 @@ class TransferFlowPagesTest(unittest.TestCase):
         self.assertEqual(
             len(app_pages.forms_with_action(doc, page_url, TRANSFER_PATH, 'delete')), 1)
 
+    def test_transfer_page_has_one_accept_form(self):
+        doc = _page(APP_TRANSFER_PAGE_HTML)
+        page_url = 'https://github.example.com' + TRANSFER_PATH
+        accept = app_pages.forms_with_action(doc, page_url, TRANSFER_PATH + '/accept', 'put')
+        self.assertEqual(len(accept), 1)
+        self.assertEqual(forms.browser_form_data(doc, accept[0]),
+                         [('_method', 'put'), ('authenticity_token', 'FIXTURE_TOKEN')])
+
+    def test_transfer_page_cancel_form_is_not_selected(self):
+        doc = _page(APP_TRANSFER_PAGE_HTML)
+        page_url = 'https://github.example.com' + TRANSFER_PATH
+        cancel = forms.find_form_by_action(doc, TRANSFER_PATH, method='delete')
+        self.assertIsNotNone(cancel)
+        accept = app_pages.forms_with_action(doc, page_url, TRANSFER_PATH + '/accept', 'put')
+        self.assertNotIn(cancel, accept)
+        self.assertEqual(app_pages.forms_with_action(doc, page_url, TRANSFER_PATH, 'put'), [])
+
+    def test_refused_flash_is_in_flash_container(self):
+        html = _read(APP_TRANSFER_REFUSED_HTML)
+        self.assertEqual(forms.flash_errors(html), ['This GitHub App cannot be transferred.'])
+        self.assertEqual(forms.page_errors(html), [
+            'This GitHub App cannot be transferred.', 'There was a problem...'])
+
     def test_flow_pages_have_no_flash_errors(self):
         for path in (APP_SETTINGS_ADVANCED_HTML, APP_TRANSFER_PENDING_ADVANCED_HTML,
-                     APP_ENTERPRISE_SETTINGS_GENERAL_HTML):
+                     APP_TRANSFER_PAGE_HTML, APP_ENTERPRISE_SETTINGS_GENERAL_HTML):
             with self.subTest(os.path.basename(path)):
                 self.assertEqual(forms.flash_errors(_read(path)), [])
 
@@ -221,7 +246,8 @@ class EnterpriseGeneralPageTest(unittest.TestCase):
         pages = {
             os.path.basename(path): _read(path)
             for path in (APP_SETTINGS_ADVANCED_HTML, APP_TRANSFER_SUGGESTIONS_HTML,
-                         APP_TRANSFER_PENDING_ADVANCED_HTML, CONFIRM_ACCESS_HTML)}
+                         APP_TRANSFER_PENDING_ADVANCED_HTML, APP_TRANSFER_PAGE_HTML,
+                         APP_TRANSFER_REFUSED_HTML, CONFIRM_ACCESS_HTML)}
         pages['enterprise advanced page'] = advanced.replace(
             '/organizations/test-org/', '/enterprises/test-enterprise/')
         pages['organization general page'] = general.replace(ENTERPRISE_APP_PATH, APP_PATH)
