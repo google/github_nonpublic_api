@@ -14,8 +14,9 @@
 
 """An API to do things that aren't in the official public GitHub REST API."""
 
-import os.path
 import functools
+import math
+import os.path
 from enum import Enum
 import re
 from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse
@@ -27,17 +28,36 @@ from absl import logging
 from configobj import ConfigObj
 from typing import Optional
 
+from github_nonpublic_api import app_transfer
+from github_nonpublic_api import confirm_access
 from github_nonpublic_api import forms
+# Public exceptions, so that callers can handle every error an operation
+# raises with `from github_nonpublic_api import api`.
+from github_nonpublic_api.app_pages import AppNotFoundError as AppNotFoundError
+from github_nonpublic_api.app_pages import InvalidAppChangeError as InvalidAppChangeError
+from github_nonpublic_api.confirm_access import LoginChallengeError as LoginChallengeError
+from github_nonpublic_api.forms import FormError as FormError
+from github_nonpublic_api.forms import FormRejectedError as FormRejectedError
+from github_nonpublic_api.forms import OutcomeUnknownError as OutcomeUnknownError
+from github_nonpublic_api.forms import PageShapeError as PageShapeError
+from github_nonpublic_api.forms import VerificationError as VerificationError
+
+__all__ = [
+    "GITHUB_URL",
+    "Api",
+    "AppNotFoundError",
+    "FormError",
+    "FormRejectedError",
+    "InvalidAppChangeError",
+    "LoginChallengeError",
+    "OrganizationUsage",
+    "OutcomeUnknownError",
+    "PageShapeError",
+    "VerificationError",
+    "create_login_session",
+]
 
 GITHUB_URL = "https://github.com"
-
-
-class LoginChallengeError(forms.FormError, RuntimeError):
-    """Login did not complete: GitHub rejected the credentials or the
-    two-factor code, showed a captcha or device verification page, or asked
-    for a two-factor code that no callback can provide. Or GitHub answered a
-    request with its sign-in or sudo confirmation page instead of acting on
-    it."""
 
 
 # Names of form fields whose values are credentials: the sign-in password,
@@ -179,11 +199,7 @@ def _get_url_with_session(session, url: str):
     return response
 
 
-def _is_login_page(url: str) -> bool:
-    """True for GitHub's sign-in, failed sign-in, two-factor and device
-    verification pages (/login..., /session, /sessions/...)."""
-    path = urlparse(url).path.rstrip("/")
-    return path in ("/login", "/session") or path.startswith(("/login/", "/sessions/"))
+_is_login_page = confirm_access.is_login_url
 
 
 def _normalize_base_url(base_url: str) -> str:
@@ -610,27 +626,86 @@ class Api(object):
     def __init__(
         self,
         username: str,
-        password: str,
+        password: Optional[str],
         tfa_callback=None,
         session: Optional[requests.Session] = None,
         base_url: str = GITHUB_URL,
+        max_retries: int = forms.MAX_RETRIES,
+        max_delay: float = forms.MAX_DELAY_SECONDS,
     ):
         """Signs in, unless a session is given.
 
         `base_url` is the GitHub web root: "https://github.com" (the default)
         or a GitHub Enterprise Server URL such as "https://github.example.com".
 
+        `password` and `tfa_callback` are kept, in private attributes, also
+        when a session is given: operations that GitHub guards with its
+        confirm access (sudo) page answer it with them, and never sign in.
+        `password` may be None only when `session` is given (such an `Api`
+        uses `tfa_callback` if set, or raises `LoginChallengeError` on a
+        confirm access page).
+        `username` is used only to sign in; the confirm access page doesn't
+        ask for it, so it isn't kept.
+
+        `max_retries` and `max_delay` apply to `transfer_app_to_enterprise`,
+        including confirming access for it: they bound how often, and for at
+        most how many seconds each time before jitter, it retries a
+        rate-limited or failed GET (see `forms.request_with_retry`). Each
+        wait adds a random 0.1 to 1 second, so `max_delay=0` still waits up
+        to a second per retry; `max_retries=0` makes a rate-limited GET fail
+        at once, without waiting (with `requests.HTTPError`, or
+        `OutcomeUnknownError` for a read that decides a POST's outcome).
+        Other methods use their own defaults. They never cause a POST to be
+        resent.
+
         Raises:
             ValueError: `base_url` is not the absolute http(s) URL of a web
-                root.
+                root, `max_retries` is negative, `max_delay` is negative or
+                not finite, or `password` is None when `session` is not given.
         """
         self._base_url = _normalize_base_url(base_url)
-        self._session = session or create_login_session(
-            username=username,
-            password=password,
-            tfa_callback=tfa_callback,
-            session=session,
-            base_url=self._base_url,
+        if max_retries < 0 or not math.isfinite(max_delay) or max_delay < 0:
+            raise ValueError(
+                f"max_retries must not be negative and max_delay must be finite and non-negative, "
+                f"got {max_retries} and {max_delay}"
+            )
+        self._password = password
+        self._tfa_callback = tfa_callback
+        self._max_retries = max_retries
+        self._max_delay = max_delay
+        if session is not None:
+            self._session = session
+        else:
+            if password is None:
+                raise ValueError("password is required when session is not given")
+            self._session = create_login_session(
+                username=username,
+                password=password,
+                tfa_callback=tfa_callback,
+                session=None,
+                base_url=self._base_url,
+            )
+
+    def _access_confirmer(self, timeout: int) -> confirm_access.AccessConfirmer:
+        """A confirmer for one operation: it answers GitHub's confirm access
+        page in the response it is given once, with this `Api`'s
+        credentials, and raises `LoginChallengeError` if called again (see
+        `confirm_access.AccessConfirmer`).
+
+        Operations that GitHub may guard with that page, such as changes to
+        a GitHub App's settings, create one per call. An `Api` created with
+        an existing `session` and no `password` or `tfa_callback` can still
+        run operations that never hit the page; if it does hit one, the
+        confirmer raises `LoginChallengeError` and submits nothing.
+        """
+        return confirm_access.AccessConfirmer(
+            self._session,
+            self._base_url,
+            self._password,
+            self._tfa_callback,
+            timeout=timeout,
+            max_retries=self._max_retries,
+            max_delay=self._max_delay,
         )
 
     def request_usage(self, enterprise_name: str, days: int = 30) -> requests.Response:
@@ -768,6 +843,161 @@ class Api(object):
             # Rate limited before GitHub acted on the confirmation.
             response.raise_for_status()
         return _manifest_callback_from_page(response)
+
+    def transfer_app_to_enterprise(
+        self,
+        org_name: str,
+        app_slug: str,
+        enterprise_slug: str,
+        timeout: int = forms.DEFAULT_TIMEOUT_SECONDS,
+    ) -> bool:
+        """Transfers an organization-owned private GitHub App to an enterprise.
+
+        GitHub has no REST API for this, so it follows the web UI's flow,
+        as the same user both starting and completing the transfer, which
+        requires an owner of the organization who is also an owner of the
+        enterprise:
+
+        1.  Read the ownership from the organization's advanced settings
+            page of the app, or from the enterprise's app page if that is
+            404. If the enterprise owns the app, return False. If the
+            advanced page links a pending transfer to the enterprise, go to
+            step 4.
+        2.  Check that the app is private and has the transfer form, and
+            find the enterprise among the form's transfer suggestions (its
+            `Business/<id>` value; an organization or user with the same
+            name is never chosen).
+        3.  Submit the transfer. GitHub redirects to the new transfer's page,
+            or to a page whose flash message says why it refused.
+        4.  Open the transfer page and submit Complete transfer. The page
+            comes from the advanced page's link or from the Location of
+            GitHub's answer to the transfer, whose path must name the
+            enterprise; that page isn't checked to name the app (by design:
+            it is the page GitHub sent this call to, and the ownership read
+            in step 5 decides the outcome).
+        5.  Read the ownership again: if the enterprise owns the app, return
+            True.
+
+        GET requests are retried (see `Api(max_retries=..., max_delay=...)`)
+        but form POSTs never are. The method never signs in: if GitHub
+        answers with its sign-in page before any POST of the call, it
+        raises `LoginChallengeError`, and the caller signs in again and
+        calls it again. If GitHub answers with its confirm access (sudo)
+        page, it is answered at most once per call with this `Api`'s
+        password or `tfa_callback`. If that page
+        answered a POST, the POST isn't resent: the method starts again from
+        step 1, at most once, and submits a fresh transfer or Complete
+        transfer form only if that read shows the earlier POST didn't take
+        effect. GitHub can answer a POST with that page rendered in place,
+        with forms that post back to the POST's own action with its fields;
+        that page is never answered (it would send the POST again, with the
+        credential): the method starts again from step 1 the same way, and
+        access is confirmed on the page GitHub answers that read with.
+        Once a POST of the call may have taken effect, a sign-in page or an
+        access confirmation that fails, or a POST answered with the confirm
+        access page after that restart, raises `OutcomeUnknownError`
+        instead, and no further POST is sent.
+        Calling the method again after any exception, with the same
+        arguments, is safe: step 1 sees whatever an earlier call did, and a
+        transfer left pending is completed without submitting another.
+        Concurrent calls on the same session are not supported.
+
+        Args:
+            org_name: The organization that owns the app.
+            app_slug: The app's slug, as in its settings URL.
+            enterprise_slug: The enterprise to transfer it to.
+            timeout: Seconds to wait for each HTTP response.
+
+        Returns:
+            True if this call changed the app's owner (it submitted the
+            transfer, completed a pending one, or both); False if the
+            enterprise already owned the app and nothing was submitted. A
+            call that raised after its POST took effect leaves the app
+            enterprise-owned, so calling again then returns False although
+            the earlier call transferred it.
+
+        Raises:
+            ValueError: `org_name`, `app_slug` or `enterprise_slug` is empty,
+                "." or "..", or contains a slash, backslash, "?", "#", "%",
+                whitespace or a control character. Nothing was sent.
+            AppNotFoundError: The organization's advanced page and the
+                enterprise's app page both answered 404: no such app under
+                either owner, or the organization doesn't exist or the
+                signed-in user doesn't own it (GitHub answers all of these
+                the same). Raised only before any POST that GitHub may have
+                acted on; after one, an app that is gone raises
+                OutcomeUnknownError.
+            InvalidAppChangeError: The app is public; a transfer of it to
+                another account is pending (it is never cancelled); or GitHub
+                doesn't offer the enterprise as a transfer target (it
+                doesn't exist, the organization isn't part of it, or the
+                signed-in user lacks access to it). Raised before any POST
+                that GitHub may have acted on, except for a transfer pending
+                to another account that the ownership read after a POST
+                finds; the message then says that the POST may have taken
+                effect.
+            FormRejectedError: GitHub refused a submission and showed why;
+                for the transfer, the flash message of the page it
+                redirected to (for example "This GitHub App cannot be
+                transferred."). The ownership read afterwards shows that the
+                submission did not take effect.
+            PageShapeError: An expected form, link or suggestion is missing
+                or ambiguous; the transfer page answered 404 or lacks exactly
+                one Complete transfer form (the transfer is or may be
+                pending, and a later call completes it once the cause is
+                fixed); a GET answered an unexpected status; or a POST
+                answered a client error without new visible errors and the
+                ownership read afterwards shows it did not take effect.
+            VerificationError: A submission was answered without an error,
+                but the ownership read afterwards shows it did not take
+                effect.
+            OutcomeUnknownError: A POST of the call may have taken effect,
+                and what followed doesn't show whether it did: a POST got
+                no answer or a 5xx; a read that decides the outcome of a
+                POST failed (the ownership read after it, including the one
+                that starts again after confirming access; the page its
+                redirect points to; or the transfer page), including a GET
+                whose retries on a rate limit were exhausted (its
+                `__cause__` is then the `requests.HTTPError`) and an
+                ownership read that found no app; GitHub answered a POST
+                with its confirm access page, and confirming access failed
+                (its `__cause__` is the `requests` error, including for a
+                rate limit); or, after a POST, GitHub answered with its
+                sign-in page, access couldn't be confirmed (a rejected
+                confirmation, a 307 or 308 redirect, a second confirm access
+                page in the call, or one whose forms post back to the page
+                asked for), or a POST after the restart was answered with the
+                confirm access page again; its `__cause__` is then the
+                `LoginChallengeError`. Call again: step 1 decides, and raises
+                `LoginChallengeError` before any POST if signing in or
+                confirming access still fails.
+            LoginChallengeError: GitHub answered a request with its sign-in
+                page, or access couldn't be confirmed (including a second
+                confirm access page in the call, or one whose forms post
+                back to the page asked for), before any POST of the call;
+                the message says that no POST was sent, so calling again is
+                safe. Call again after signing in or fixing the cause.
+            requests.HTTPError: A GET's retries on a rate limit or server
+                error were exhausted in a read that doesn't decide the
+                outcome of a POST (one that does raises OutcomeUnknownError);
+                or GitHub rate limited a POST, so it didn't act on it; or
+                confirming access for such a read was rate limited or
+                answered with a server error. Its `response` tells which.
+            requests.RequestException: A GET that doesn't decide the outcome
+                of a POST failed, or confirming access for it got no answer;
+                or a POST was never sent.
+        """
+        return app_transfer.AppTransfer(
+            self._session,
+            self._base_url,
+            org_name,
+            app_slug,
+            enterprise_slug,
+            timeout=timeout,
+            confirm_access=self._access_confirmer(timeout),
+            max_retries=self._max_retries,
+            max_delay=self._max_delay,
+        ).run()
 
     def create_organization(
         self,

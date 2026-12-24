@@ -1,0 +1,122 @@
+<!--
+  The Advanced settings page of a private organization-owned GitHub App
+  while its transfer to an enterprise is pending, as GitHub Enterprise
+  Server 3.21 rendered it at /organizations/<org>/settings/apps/<slug>/advanced.
+  The app's name differs from its slug.
+  Sanitized and trimmed: only the flash container and the markup the tests
+  pin are kept; the user, organization, enterprise and app names are
+  replaced with test-user, test-org, test-enterprise and Test App
+  (test-app), tokens with FIXTURE_TOKEN, and icon paths are removed.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GitHub Apps - Test App</title>
+  <meta name="user-login" content="test-user">
+  <link rel="sudo-modal" href="/sessions/sudo_modal">
+</head>
+<body>
+    <div id="js-flash-container" class="flash-container" data-turbo-replace>
+  <template class="js-flash-template">
+<div class="flash flash-full   {{ className }}">
+  <div >
+    <button autofocus class="flash-close js-flash-close" type="button" aria-label="Dismiss this message">
+      <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg>
+    </button>
+    <div aria-atomic="true" role="alert" class="js-flash-alert">
+      <div>{{ message }}</div>
+    </div>
+  </div>
+</div>
+  </template>
+</div>
+<main>
+          <div data-view-component="true" class="Subhead border-bottom-0 mb-0">
+  <h2 data-view-component="true" class="Subhead-heading Subhead-heading--large Subhead-heading--danger f3">Danger zone</h2>
+</div>
+    <div data-view-component="true" class="tmp-mb-4 flash flash-warn">
+      This GitHub App is
+      <a href="/enterprises/test-enterprise/settings/apps/transfers/1">pending transfer</a>
+      to <strong>test-enterprise</strong>
+      <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="float-right" method="post" action="/enterprises/test-enterprise/settings/apps/transfers/1"><input type="hidden" name="_method" value="delete" autocomplete="off" /><input class="btn btn-danger btn-sm" type="submit" value="Cancel transfer" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" /></form>
+</div>
+<div class="Box Box--danger">
+  <div class="Box-row">
+    <strong>Transfer ownership of this GitHub App</strong>
+    <div>
+      Transferring may be delayed until the new owner approves the transfer.
+    </div>
+  </div>
+    <div class="Box-row">
+      <button id="dialog-show-dialog-00000000-0000-0000-0000-000000000000" data-show-dialog-id="dialog-00000000-0000-0000-0000-000000000000" type="button" data-view-component="true" class="float-right Button--danger Button--medium Button">  <span class="Button-content">
+    <span class="Button-label">Delete GitHub App</span>
+  </span>
+</button>
+<dialog-helper>
+  <dialog id="dialog-00000000-0000-0000-0000-000000000000" aria-modal="true" aria-labelledby="dialog-00000000-0000-0000-0000-000000000000-title" aria-describedby="dialog-00000000-0000-0000-0000-000000000000-description" data-view-component="true" class="Overlay Overlay-whenNarrow Overlay--size-medium Overlay--motion-scaleFade Overlay--disableScroll">
+    <div data-view-component="true" class="Overlay-header">
+  <div class="Overlay-headerContentWrap">
+    <div class="Overlay-titleWrap">
+      <h1 class="Overlay-title " id="dialog-00000000-0000-0000-0000-000000000000-title">
+        Delete GitHub App?
+      </h1>
+    </div>
+    <div class="Overlay-actionWrap">
+      <button data-close-dialog-id="dialog-00000000-0000-0000-0000-000000000000" aria-label="Close" aria-label="Close" type="button" data-view-component="true" class="close-button Overlay-closeButton"><svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-x"></svg></button>
+    </div>
+  </div>
+</div>
+      <scrollable-region data-labelled-by="dialog-00000000-0000-0000-0000-000000000000-title">
+        <div data-view-component="true" class="Overlay-body">    <x-banner data-dismiss-scheme="none" data-view-component="true">
+  <div data-view-component="true" class="tmp-my-3 Banner flash Banner--warning flash-warn">
+      <div class="Banner-visual">
+        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" version="1.1" width="16" data-view-component="true" class="octicon octicon-alert"></svg>
+      </div>
+    <div data-view-component="true" class="Banner-message">
+      <p class="Banner-title" data-target="x-banner.titleText">
+      Unexpected bad things will happen if you don’t read this!
+</p>
+</div></div></x-banner>
+    <div class="tmp-mb-3">
+      <p>
+        This action <strong>CANNOT</strong> be undone. This will permanently delete the
+        <span class="branch-name text-bold ws-pre-wrap" >Test App</span>
+        GitHub App.
+      </p>
+    </div>
+    <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" action="/organizations/test-org/settings/apps/test-app" accept-charset="UTF-8" method="post"><input type="hidden" name="_method" value="delete" autocomplete="off" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" autocomplete="off" />
+      <label for="confirm-delete-app" class="FormControl-label">
+        Please type in the name of the GitHub App to confirm
+      </label>
+      <input
+        id="confirm-delete-app"
+        class="FormControl-input FormControl-medium"
+        type="text"
+        pattern="[tT][eE][sS][tT] [aA][pP][pP]"
+        name="verify"
+        autofocus
+        required
+      >
+      <button data-disable-invalid="" type="submit" data-view-component="true" class="tmp-mt-3 Button--danger Button--medium Button Button--fullWidth">  <span class="Button-content">
+    <span class="Button-label">I understand the consequences, delete this GitHub App</span>
+  </span>
+</button>
+</form></div>
+      </scrollable-region>
+</dialog></dialog-helper>
+      <strong>Delete this GitHub App</strong>
+      <div>This cannot be undone. Please be certain.</div>
+    </div>
+    <div class="Box-row">
+      <!-- '"` --><!-- </textarea></xmp> --></option></form><form data-turbo="false" class="float-right" method="post" action="/organizations/test-org/settings/apps/test-app/public"><input type="hidden" name="_method" value="put" autocomplete="off" /><input class="btn btn-danger mt-1" data-confirm="Any user or organization will be able to install this GitHub App. Are you sure you want to make Test App public?" data-test-selector="make-public-button" type="submit" value="Make public" /><input type="hidden" name="authenticity_token" value="FIXTURE_TOKEN" /></form>
+      <strong>Make this GitHub App public</strong>
+      <div>Allow this GitHub App to be installed on other accounts.</div>
+    </div>
+</div>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>
